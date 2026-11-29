@@ -122,7 +122,11 @@ A law with a revision whose text a fetch failed to get (other than with 404) fai
 build, so a bad fetch keeps the published history instead of dropping the law. A
 revision e-Gov answers with 404 is skipped: the next revision of that law names it in a
 `Skipped-Revision` trailer, since its diff covers both (18 revisions of 5 laws on
-2026-10-17).
+2026-10-17). So is a revision whose text is only the title: an empty main provision without
+`Extract="true"` and empty supplementary ones (20 revisions of 11 laws on 2026-11-29, each
+the first of its law, so no history is cut). An excerpt, an empty
+`<MainProvision Extract="true">` with 附則, is kept. Only data files up to 16 KiB are read
+for this (the empty ones are under 1.3 KB): reading all of them takes 20 s.
 
 1. Group revisions by amending law and enforcement date. One group is one commit:
    "this amending law came into force on this date and changed these files".

@@ -1,12 +1,17 @@
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::sync::Arc;
 
+use base64::Engine;
+use rayon::prelude::*;
 use serde_json::Value;
 
 use crate::bills::Bills;
 use crate::cache::Cache;
 use crate::frontmatter::undetermined;
 use crate::py::{or_str, truthy};
+use crate::render::{is_extract, law_body, parse};
+use crate::xmltext::{elements, tag};
 
 pub fn kebab(law_type: &str) -> String {
     let mut out = String::new();
@@ -30,7 +35,8 @@ pub struct Revision {
     pub law_type: String,
     pub law_info: Arc<Value>,
     pub rev: Value,
-    /// Earlier revisions e-Gov has no text for, so this revision's diff covers them too.
+    /// Earlier revisions e-Gov has no text for, or an empty one, so this revision's diff covers
+    /// them too.
     pub skipped: Vec<String>,
 }
 
@@ -224,11 +230,17 @@ pub fn load_revisions(cache: &Cache, law_type: Option<&str>) -> anyhow::Result<L
             loaded.excluded.push(law_id);
             continue;
         }
+        let empty: HashSet<String> = revs
+            .par_iter()
+            .filter(|r| !r.repealed() && !missing.contains(r.revision_id()))
+            .filter(|r| empty_text(cache, r.revision_id()))
+            .map(|r| r.revision_id().to_string())
+            .collect();
         let mut revs = revs;
         revs.sort_by_cached_key(order);
         let mut pending = vec![];
         for mut r in revs {
-            if missing.contains(r.revision_id()) {
+            if missing.contains(r.revision_id()) || empty.contains(r.revision_id()) {
                 loaded.skipped.push(r.revision_id().to_string());
                 pending.push(r.revision_id().to_string());
             } else {
@@ -238,6 +250,43 @@ pub fn load_revisions(cache: &Cache, law_type: Option<&str>) -> anyhow::Result<L
         }
     }
     Ok(loaded)
+}
+
+/// e-Gov's text has only the title: the main provision, not an excerpt, and every supplementary
+/// one are empty (the first 7 revisions of 地方税法, all dated 2017-04-01). A text that cannot be
+/// read is not empty: rendering reports it.
+fn empty_text(cache: &Cache, revision_id: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Data {
+        law_full_text: Option<String>,
+    }
+    let path = cache.data_path(revision_id);
+    // Empty ones are under 1.3 KB; reading every file would add 20 s to a 3 s rebuild.
+    if fs::metadata(&path).map_or(true, |m| m.len() > 16 * 1024) {
+        return false;
+    }
+    let Some(xml) = cache
+        .read_raw(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Data>(&raw).ok())
+        .and_then(|d| d.law_full_text)
+        .and_then(|t| base64::engine::general_purpose::STANDARD.decode(t).ok())
+        .and_then(|b| String::from_utf8(b).ok())
+    else {
+        return false;
+    };
+    let Ok(doc) = parse(xml.strip_prefix('\u{feff}').unwrap_or(&xml)) else {
+        return false;
+    };
+    let Ok(body) = law_body(&doc) else {
+        return false;
+    };
+    !is_extract(body)
+        && elements(body).all(|el| match tag(el) {
+            "LawTitle" => true,
+            "MainProvision" | "SupplProvision" => elements(el).next().is_none(),
+            _ => false,
+        })
 }
 
 /// The order in which a law's revisions took effect: on one day, the later promulgated amends
@@ -737,5 +786,44 @@ mod tests {
         assert!(main[1]
             .message(&Bills::default())
             .ends_with("Skipped-Revision: A_2_X\n"));
+    }
+
+    #[test]
+    fn revision_with_an_empty_text_is_skipped_but_an_excerpt_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let cache = Cache::new(d.path());
+        let xml = |body: &str| {
+            let law = format!("<Law><LawBody><LawTitle>A法</LawTitle>{body}</LawBody></Law>");
+            json!({"law_full_text": base64::engine::general_purpose::STANDARD.encode(law)})
+        };
+        let suppl = "<SupplProvision><Paragraph Num=\"1\"/></SupplProvision>";
+        let texts = [
+            xml("<MainProvision>\n</MainProvision><SupplProvision>\n</SupplProvision>"),
+            xml(&format!("<MainProvision Extract=\"true\"/>{suppl}")),
+            xml(&format!("<MainProvision/>{suppl}")),
+            xml("<MainProvision><Article Num=\"1\"/></MainProvision>"),
+        ];
+        let revs: Vec<Value> = (1..=texts.len())
+            .map(|n| {
+                json!({"law_revision_id": format!("A_{n}_X"), "law_type": "Act",
+                       "amendment_law_id": format!("Z{n}"), "amendment_enforcement_date": format!("202{n}-04-01")})
+            })
+            .collect();
+        cache.write(&cache.revisions_path("A"), &json!({"law_info": {"law_id": "A", "law_type": "Act", "law_num": "A号"}, "revisions": revs})).unwrap();
+        for (n, text) in texts.iter().enumerate() {
+            cache
+                .write(&cache.data_path(&format!("A_{}_X", n + 1)), text)
+                .unwrap();
+        }
+        let l = load_revisions(&cache, None).unwrap();
+        assert_eq!(
+            l.revisions
+                .iter()
+                .map(Revision::revision_id)
+                .collect::<Vec<_>>(),
+            ["A_2_X", "A_3_X", "A_4_X"]
+        );
+        assert!(l.skipped == ["A_1_X"] && l.excluded.is_empty());
+        assert_eq!(l.revisions[0].skipped, ["A_1_X"]);
     }
 }
