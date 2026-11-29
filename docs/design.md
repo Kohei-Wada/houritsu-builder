@@ -241,8 +241,11 @@ Keys are stable across builds; tools may rely on them.
   附則 has none. Without it all 160,580 附則 headings were the same string.
 - When e-Gov publishes only part of the main provision (`<MainProvision Extract="true">`, 583
   revisions of 292 laws in the history), the H1 is the title followed by `　抄`, as e-Gov
-  法令検索 shows it, and the frontmatter has `extract: true`; `title` stays the title. The
-  `抄` in some 附則 headings is part of e-Gov's `AmendLawNum`, not added here.
+  法令検索 shows it, and the frontmatter has `extract: true`; `title` stays the title.
+- A 附則 published only in part (`<SupplProvision Extract="true">`, 81,961 at main's HEAD) is
+  headed `## 附　則（平成一九年三月三一日法律第二三号　抄）`, or `## 附　則　抄` without an
+  `AmendLawNum`. e-Gov already ends a few `AmendLawNum` with `　抄`; those are not marked twice.
+  There is no frontmatter key for it: a law has many 附則.
 - Statute text is not changed: full-width digits, brackets and spacing are kept.
 
 ## Commit format

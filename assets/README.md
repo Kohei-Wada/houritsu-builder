@@ -33,6 +33,8 @@ Information Protection Act, and `git show <commit>` is what one amendment change
 - A law that e-Gov publishes only in part (抄, an excerpt) has `　抄` after the title in its
   H1, e.g. `# 会社法の施行に伴う関係法律の整備等に関する法律　抄`, and `extract: true` in the
   frontmatter. The rest of the law is not in the file, because it is not in e-Gov's data.
+  A 附則 that e-Gov publishes only in part is marked the same way in its heading:
+  `## 附　則（平成一九年三月三一日法律第二三号　抄）`, or `## 附　則　抄` for the law's own.
 - A repealed law's file is deleted in the repealing law's commit; its history stays in
   `git log -- <file>`.
 

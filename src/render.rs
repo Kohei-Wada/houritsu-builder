@@ -431,17 +431,25 @@ impl Renderer {
 }
 
 /// `（平成一九年三月三一日法律第二三号）` for the 附則 of an amending law, so each block is
-/// identifiable; the law's own 附則 has none. Written as e-Gov 法令検索 shows it.
+/// identifiable; the law's own 附則 has none. An excerpt adds `　抄`, inside the brackets when
+/// there are any; e-Gov already ends a few AmendLawNum with it. Written as e-Gov 法令検索 shows it.
 pub fn suppl_source(el: El) -> String {
-    el.attribute("AmendLawNum")
-        .filter(|n| !n.is_empty())
-        .map(|n| format!("（{n}）"))
-        .unwrap_or_default()
+    let extract = extract_attr(el);
+    match el.attribute("AmendLawNum").filter(|n| !n.is_empty()) {
+        Some(n) if extract && !n.ends_with(EXTRACT_MARK) => format!("（{n}{EXTRACT_MARK}）"),
+        Some(n) => format!("（{n}）"),
+        None if extract => EXTRACT_MARK.to_string(),
+        None => String::new(),
+    }
+}
+
+fn extract_attr(el: El) -> bool {
+    el.attribute("Extract") == Some("true")
 }
 
 /// e-Gov publishes only part of the main provision: `<MainProvision Extract="true">`.
 pub fn is_extract(body: El) -> bool {
-    find(body, "MainProvision").is_some_and(|m| m.attribute("Extract") == Some("true"))
+    find(body, "MainProvision").is_some_and(extract_attr)
 }
 
 pub fn parse(xml: &str) -> anyhow::Result<roxmltree::Document<'_>> {
@@ -526,7 +534,7 @@ pub(crate) mod tests {
     #[test]
     fn suppl_provision_of_an_amending_law_names_it() {
         let xml = law(&format!(
-            "<MainProvision>{}</MainProvision><SupplProvision AmendLawNum=\"平成一九年三月三一日法律第二三号\" Extract=\"true\">\
+            "<MainProvision>{}</MainProvision><SupplProvision AmendLawNum=\"平成一九年三月三一日法律第二三号\">\
              <SupplProvisionLabel>附　則</SupplProvisionLabel>{}</SupplProvision>",
             para("本則。", ""),
             para("公布の日から施行する。", "")
@@ -549,14 +557,46 @@ pub(crate) mod tests {
         assert!(check(&xml, "# テスト法\n\n本則。\n", "t").is_err());
     }
 
+    fn suppl_heading(attrs: &str) -> String {
+        let xml = law(&format!(
+            "<MainProvision>{}</MainProvision><SupplProvision{attrs}><SupplProvisionLabel>附　則</SupplProvisionLabel>{}</SupplProvision>",
+            para("本則。", ""),
+            para("公布の日から施行する。", "")
+        ));
+        let md = checked(&xml).markdown;
+        assert!(md.starts_with("# テスト法\n\n"), "{md}");
+        md.lines()
+            .find(|l| l.starts_with("## "))
+            .unwrap()
+            .to_string()
+    }
+
     #[test]
-    fn extract_suppl_provision_leaves_the_title() {
+    fn extract_marks_the_suppl_provision() {
+        assert_eq!(suppl_heading(" Extract=\"true\""), "## 附　則　抄");
+        assert_eq!(
+            suppl_heading(" AmendLawNum=\"平成一九年三月三一日法律第二三号\" Extract=\"true\""),
+            "## 附　則（平成一九年三月三一日法律第二三号　抄）"
+        );
+    }
+
+    #[test]
+    fn extract_mark_in_amend_law_num_is_not_doubled() {
+        let num = " AmendLawNum=\"平成二八年一一月二八日法律第八六号　抄\"";
+        let want = "## 附　則（平成二八年一一月二八日法律第八六号　抄）";
+        assert_eq!(suppl_heading(&format!("{num} Extract=\"true\"")), want);
+        assert_eq!(suppl_heading(num), want);
+    }
+
+    #[test]
+    fn extract_suppl_mark_is_checked() {
         let xml = law(&format!(
             "<MainProvision>{}</MainProvision><SupplProvision Extract=\"true\"><SupplProvisionLabel>附　則</SupplProvisionLabel>{}</SupplProvision>",
             para("本則。", ""),
             para("公布の日から施行する。", "")
         ));
-        assert!(checked(&xml).markdown.starts_with("# テスト法\n\n"));
+        let unmarked = "# テスト法\n\n本則。\n\n## 附　則\n\n公布の日から施行する。\n";
+        assert!(check(&xml, unmarked, "t").is_err());
     }
 
     #[test]
