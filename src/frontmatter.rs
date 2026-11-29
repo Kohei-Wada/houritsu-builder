@@ -26,7 +26,7 @@ fn v(value: Option<&Value>) -> String {
     }
 }
 
-pub fn frontmatter(law_info: &Value, rev: &Value) -> String {
+pub fn frontmatter(law_info: &Value, rev: &Value, extract: bool) -> String {
     let law_id = law_info["law_id"].as_str().unwrap_or_default();
     let mut out = vec!["---".to_string()];
     for (k, val) in [
@@ -43,6 +43,10 @@ pub fn frontmatter(law_info: &Value, rev: &Value) -> String {
         ("revision_id", Some(&rev["law_revision_id"])),
     ] {
         out.push(format!("{k}: {}", v(val)));
+    }
+    // e-Gov publishes only part of the main provision (render::is_extract)
+    if extract {
+        out.push("extract: true".to_string());
     }
     out.push("amendment:".to_string());
     for (k, key) in [
@@ -106,7 +110,7 @@ mod tests {
     #[test]
     fn exact() {
         assert_eq!(
-            frontmatter(&law_info(), &rev()),
+            frontmatter(&law_info(), &rev(), false),
             "---\n\
              law_id: \"415AC0000000057\"\n\
              law_num: \"平成十五年法律第五十七号\"\n\
@@ -132,7 +136,7 @@ mod tests {
         let mut r = rev();
         r["abbrev"] = Value::Null;
         r["amendment_enforcement_date"] = Value::Null;
-        let out = frontmatter(&law_info(), &r);
+        let out = frontmatter(&law_info(), &r, false);
         assert!(out.contains("abbrev: null") && out.contains("  enforced: null"));
         assert!(!out.contains("CurrentEnforced") && !out.contains("updated"));
     }
@@ -143,7 +147,7 @@ mod tests {
         r["amendment_enforcement_date"] = json!("2117-12-31");
         r["amendment_enforcement_comment"] =
             json!("公布の日から起算して三年を超えない範囲内において政令で定める日");
-        assert!(frontmatter(&law_info(), &r).contains(
+        assert!(frontmatter(&law_info(), &r, false).contains(
             "  enforced: \"undetermined\"\n  \
              enforcement_comment: \"公布の日から起算して三年を超えない範囲内において政令で定める日\"\n\
              source:"
@@ -151,9 +155,18 @@ mod tests {
     }
 
     #[test]
+    fn extract_follows_revision_id() {
+        assert!(frontmatter(&law_info(), &rev(), true).contains(
+            "revision_id: \"415AC0000000057_20261001_507AC0000000070\"\n\
+             extract: true\n\
+             amendment:\n"
+        ));
+    }
+
+    #[test]
     fn quotes_escape() {
         let mut r = rev();
         r["law_title"] = json!("a\"b:c");
-        assert!(frontmatter(&law_info(), &r).contains("title: \"a\\\"b:c\""));
+        assert!(frontmatter(&law_info(), &r, false).contains("title: \"a\\\"b:c\""));
     }
 }

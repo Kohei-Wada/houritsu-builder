@@ -14,7 +14,7 @@ use crate::fidelity::check_doc;
 use crate::frontmatter::frontmatter;
 use crate::history::Revision;
 use crate::lint::Linter;
-use crate::render::{parse, render_doc, Counts};
+use crate::render::{is_extract, law_body, parse, render_doc, Counts};
 
 pub struct Rendered {
     pub sha: String,
@@ -39,7 +39,7 @@ pub fn text(
     let rendered = render_doc(&doc, Some(revision_id)).with_context(|| revision_id.to_string())?;
     check_doc(&doc, &rendered.markdown, revision_id)?;
     Ok((
-        frontmatter(law_info, rev) + &rendered.markdown,
+        frontmatter(law_info, rev, is_extract(law_body(&doc)?)) + &rendered.markdown,
         rendered.unknown,
     ))
 }
