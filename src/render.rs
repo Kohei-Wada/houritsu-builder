@@ -72,6 +72,8 @@ const STRUCTS: [&str; 7] = [
 pub const ATTACHMENT: &str = "https://laws.e-gov.go.jp/api/2/attachment/";
 /// Written where a figure has no attachment in e-Gov's data; not statute text.
 pub const NO_IMAGE: &str = "（図：e-Gov に画像なし）";
+/// Follows the title of a law e-Gov publishes only in part, as e-Gov 法令検索 shows it.
+pub const EXTRACT_MARK: &str = "　抄";
 
 /// A figure inside text or a table cell, as inline HTML: markdown is not parsed inside a table.
 pub fn inline_figure(revision: &str, src: &str) -> String {
@@ -122,6 +124,7 @@ impl Renderer {
     fn body(&mut self, body: El) {
         for el in elements(body) {
             match tag(el) {
+                "LawTitle" if is_extract(body) => self.heading(1, self.inline(el) + EXTRACT_MARK),
                 "LawTitle" => self.heading(1, self.inline(el)),
                 t if SKIPPED_TAGS.contains(&t) => {}
                 "EnactStatement" => self.block(literal(&self.inline(el))),
@@ -436,6 +439,11 @@ pub fn suppl_source(el: El) -> String {
         .unwrap_or_default()
 }
 
+/// e-Gov publishes only part of the main provision: `<MainProvision Extract="true">`.
+pub fn is_extract(body: El) -> bool {
+    find(body, "MainProvision").is_some_and(|m| m.attribute("Extract") == Some("true"))
+}
+
 pub fn parse(xml: &str) -> anyhow::Result<roxmltree::Document<'_>> {
     let options = roxmltree::ParsingOptions {
         allow_dtd: true,
@@ -527,6 +535,28 @@ pub(crate) mod tests {
         assert!(r.markdown.ends_with(
             "## 附　則（平成一九年三月三一日法律第二三号）\n\n公布の日から施行する。\n"
         ));
+    }
+
+    #[test]
+    fn extract_marks_the_title() {
+        let xml = law(&format!(
+            "<MainProvision Extract=\"true\">{}</MainProvision>",
+            para("本則。", "")
+        ));
+        assert!(checked(&xml)
+            .markdown
+            .starts_with("# テスト法　抄\n\n本則。\n"));
+        assert!(check(&xml, "# テスト法\n\n本則。\n", "t").is_err());
+    }
+
+    #[test]
+    fn extract_suppl_provision_leaves_the_title() {
+        let xml = law(&format!(
+            "<MainProvision>{}</MainProvision><SupplProvision Extract=\"true\"><SupplProvisionLabel>附　則</SupplProvisionLabel>{}</SupplProvision>",
+            para("本則。", ""),
+            para("公布の日から施行する。", "")
+        ));
+        assert!(checked(&xml).markdown.starts_with("# テスト法\n\n"));
     }
 
     #[test]

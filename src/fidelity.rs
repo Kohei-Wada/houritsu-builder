@@ -5,7 +5,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::render::{law_body, parse, suppl_source, ATTACHMENT, CONTAINERS, NO_IMAGE};
+use crate::render::{
+    is_extract, law_body, parse, suppl_source, ATTACHMENT, CONTAINERS, EXTRACT_MARK, NO_IMAGE,
+};
 use crate::xmltext::{elements, push_tail, push_text, retain_non_ascii_ws, tag, El};
 
 /// The only text left out on purpose: the table of contents repeats the headings. Kept apart from
@@ -76,6 +78,9 @@ pub fn doc_text(doc: &roxmltree::Document) -> anyhow::Result<String> {
     for c in elements(body) {
         if !OUT_OF_SCOPE.contains(&tag(c)) {
             walk(c, &mut out, "", false);
+        }
+        if tag(c) == "LawTitle" && is_extract(body) {
+            out.push_str(EXTRACT_MARK);
         }
         push_tail(c, &mut out);
     }

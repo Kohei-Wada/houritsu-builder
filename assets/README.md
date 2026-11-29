@@ -30,6 +30,9 @@ Information Protection Act, and `git show <commit>` is what one amendment change
   `Enforced: undetermined`, and is the last commit on `upcoming` (dated 2117-12-31, the
   placeholder e-Gov uses). `enforcement_comment` in the frontmatter words the day as the
   amending law does (e.g. 政令で定める日); with it, an `upcoming` date is e-Gov's estimate.
+- A law that e-Gov publishes only in part (抄, an excerpt) has `　抄` after the title in its
+  H1, e.g. `# 会社法の施行に伴う関係法律の整備等に関する法律　抄`, and `extract: true` in the
+  frontmatter. The rest of the law is not in the file, because it is not in e-Gov's data.
 - A repealed law's file is deleted in the repealing law's commit; its history stays in
   `git log -- <file>`.
 
