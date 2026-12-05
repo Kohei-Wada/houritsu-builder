@@ -42,9 +42,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build the builder
         run: cargo build --release --locked
@@ -59,7 +61,7 @@ jobs:
 
       - name: Restore the cache from Actions
         id: actions-cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/archive
           key: houritsu-cache-${{ github.run_id }}
@@ -155,7 +157,7 @@ jobs:
 
       - name: Save the cache to Actions
         if: env.DRY_RUN != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/archive
           key: ${{ steps.store.outputs.key }}
