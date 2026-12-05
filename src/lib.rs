@@ -1,4 +1,5 @@
 pub mod api;
+pub mod archive;
 pub mod bills;
 pub mod blob;
 pub mod build;

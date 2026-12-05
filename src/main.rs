@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand};
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use houritsu_builder::api::{Client, DELAY};
+use houritsu_builder::archive;
 use houritsu_builder::bills;
 use houritsu_builder::build::{self, build};
 use houritsu_builder::cache::Cache;
@@ -64,6 +65,16 @@ enum Cmd {
         /// Skip rumdl
         #[arg(long)]
         no_lint: bool,
+    },
+    /// Write the cache as one uncompressed stream to stdout, for zstd --long=31
+    Pack {
+        #[arg(long, default_value_os_t = default_cache())]
+        cache: PathBuf,
+    },
+    /// Restore a cache written by pack from stdin into an empty directory
+    Unpack {
+        #[arg(long, default_value_os_t = default_cache())]
+        cache: PathBuf,
     },
     /// Check a law file of a houritsu checkout against what e-Gov serves now
     Verify {
@@ -125,6 +136,14 @@ fn main() -> anyhow::Result<()> {
                 "unknown elements: {}",
                 serde_json::to_string(&report.to_json(true)["unknown"])?
             );
+        }
+        Cmd::Pack { cache } => {
+            let stats = archive::pack(&cache, std::io::stdout().lock())?;
+            eprintln!("{}", serde_json::to_string(&stats)?);
+        }
+        Cmd::Unpack { cache } => {
+            let stats = archive::unpack(std::io::stdin().lock(), &cache)?;
+            eprintln!("{}", serde_json::to_string(&stats)?);
         }
         Cmd::Verify {
             target,

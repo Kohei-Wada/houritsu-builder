@@ -336,8 +336,19 @@ before or after v1.0. Every build rebuilds the whole history and force-pushes it
 
 ## Operations
 
-- One build host keeps the cache at `~/.cache/houritsu/`.
-- A systemd timer runs fetch → build → push daily, with `fetch --full` on Sundays.
+- The workflow `.github/workflows/daily.yml` runs fetch → build → push daily at 04:00 JST on
+  a GitHub-hosted runner, with `fetch --full` on Sundays (JST).
+- Between runs the cache lives as `pack | zstd -3 --long=31`, about 380 MB against 5 GB of
+  per-file gzip, since revisions of one law share most of their text. `unpack` recompresses
+  with the builder's own encoder, so files the builder wrote come back byte-identical and
+  render reuse keeps working. The archive is stored as dated assets of the `cache` release
+  (the newest 2 kept, each checked against its digest before older ones are deleted), with the
+  Actions cache as the fast path. A run without either fails instead of crawling from scratch.
+- Before storing the cache or pushing, the run checks that `main` and `upcoming` lose no more
+  than 1 % of their law files against what GitHub has, so a lost or partial cache never
+  replaces the published history.
+- To reseed, pack a full cache on any machine and upload it to the `cache` release with its
+  `.sha256`, as a new `houritsu-cache-<UTC timestamp>.tar.zst`.
 
 ## Milestones
 
