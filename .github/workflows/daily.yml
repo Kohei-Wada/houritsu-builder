@@ -1,0 +1,176 @@
+# Daily houritsu build: fetch what e-Gov changed, rebuild, check, store the cache, force-push
+# Kohei-Wada/houritsu. A failed scheduled run emails the repository owner.
+#
+# State is the fetch cache (~5 GB as per-file gzip), stored as `pack | zstd --long=31` (~380 MB):
+# canonically as dated assets of the `cache` release (newest 2 kept), with the Actions cache as
+# the fast path. Without a restored cache the job fails: a from-scratch crawl takes ~35 h.
+name: daily
+
+on:
+  schedule:
+    - cron: "0 19 * * *" # 04:00 JST
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Fetch, build and check only; store no cache and push nothing
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/daily.yml
+      - src/archive.rs
+
+# One fetch at a time keeps e-Gov at the builder's 2 workers.
+concurrency:
+  group: houritsu-daily
+  cancel-in-progress: false
+
+permissions:
+  contents: write # assets of the cache release
+
+env:
+  DRY_RUN: ${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
+  GH_TOKEN: ${{ github.token }}
+  BUILDER: ./target/release/houritsu-builder
+  # Fail the run if main or upcoming would lose more than this share of law files against
+  # what GitHub has now. The largest net drop on one day in main's history is 12 of ~9,000
+  # files (2018-04-01, 0.13 %); a lost or partial cache drops thousands.
+  MAX_DROP_PERCENT: 1
+
+jobs:
+  daily:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build the builder
+        run: cargo build --release --locked
+
+      - name: Find the newest cache in the release
+        id: release
+        run: |
+          name=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/cache" --jq '.assets[].name' |
+            grep -E '^houritsu-cache-[0-9TZ]+\.tar\.zst$' | sort | tail -n 1)
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "newest release asset: ${name:-none}"
+
+      - name: Restore the cache from Actions
+        id: actions-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/archive
+          key: houritsu-cache-${{ github.run_id }}
+          restore-keys: houritsu-cache-
+
+      - name: Unpack the cache
+        env:
+          MATCHED: ${{ steps.actions-cache.outputs.cache-matched-key }}
+          RELEASE: ${{ steps.release.outputs.name }}
+        run: |
+          set -o pipefail
+          mkdir -p ~/archive
+          # The release wins when it is newer, e.g. after a run whose Actions cache save failed.
+          if [ -n "$MATCHED" ] && [[ "$MATCHED.tar.zst" > "$RELEASE" || "$MATCHED.tar.zst" == "$RELEASE" ]]; then
+            echo "restoring from the Actions cache: $MATCHED"
+            archive=~/archive/$MATCHED.tar.zst
+          elif [ -n "$RELEASE" ]; then
+            echo "restoring from the release: $RELEASE"
+            find ~/archive -mindepth 1 -delete
+            gh release download cache -R "$GITHUB_REPOSITORY" -D ~/archive -p "$RELEASE" -p "$RELEASE.sha256"
+            (cd ~/archive && sha256sum -c "$RELEASE.sha256" && rm "$RELEASE.sha256")
+            archive=~/archive/$RELEASE
+          else
+            echo "::error::no cache in the Actions cache or the release; reseed it (see the release notes)"
+            exit 1
+          fi
+          zstd -d --long=31 -c -q "$archive" | "$BUILDER" unpack
+          rm "$archive"
+
+      - name: Clone houritsu
+        run: |
+          git clone -q https://github.com/Kohei-Wada/houritsu.git ~/houritsu
+          # the builder reuses blobs only from an output directory it built
+          touch ~/houritsu/.git/houritsu-build
+          for b in main upcoming; do
+            echo "laws_$b=$(git -C ~/houritsu ls-tree -r --name-only "origin/$b" -- laws | wc -l)" >> "$GITHUB_ENV"
+          done
+
+      - name: Fetch
+        run: |
+          full=
+          if [ "$(TZ=Asia/Tokyo date +%u)" = 7 ]; then full=--full; fi
+          "$BUILDER" fetch $full
+
+      - name: Build
+        run: '"$BUILDER" build --out ~/houritsu'
+
+      - name: Check law counts against GitHub
+        run: |
+          status=0
+          for b in main upcoming; do
+            before=laws_$b
+            before=${!before}
+            after=$(git -C ~/houritsu ls-tree -r --name-only "$b" -- laws | wc -l)
+            floor=$(( before - before * MAX_DROP_PERCENT / 100 ))
+            echo "$b: $before law files on GitHub, $after built, floor $floor"
+            if [ "$after" -lt "$floor" ]; then
+              echo "::error::$b would drop from $before to $after law files"
+              status=1
+            fi
+          done
+          exit $status
+
+      - name: Store the cache in the release
+        id: store
+        if: env.DRY_RUN != 'true'
+        run: |
+          set -o pipefail
+          name=houritsu-cache-$(date -u +%Y%m%dT%H%M%SZ).tar.zst
+          "$BUILDER" pack | zstd -3 --long=31 -T0 -q -o ~/archive/"$name"
+          cd ~/archive
+          sha256sum "$name" > "$name.sha256"
+          sha=$(cut -d' ' -f1 "$name.sha256")
+          size=$(stat -c %s "$name")
+          echo "$name: $size bytes, sha256 $sha"
+          # new names only: --clobber would delete the old asset before uploading
+          gh release upload cache -R "$GITHUB_REPOSITORY" "$name" "$name.sha256"
+          got=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/cache" \
+            --jq ".assets[] | select(.name == \"$name\") | [.state, .size, .digest] | @tsv")
+          if [ "$got" != "$(printf 'uploaded\t%s\tsha256:%s' "$size" "$sha")" ]; then
+            echo "::error::uploaded asset does not match: $got"
+            exit 1
+          fi
+          rm "$name.sha256"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/cache" --jq '.assets[].name' |
+            grep -E '^houritsu-cache-[0-9TZ]+\.tar\.zst$' | sort -r | tail -n +3 |
+            while read -r old; do
+              echo "deleting $old"
+              gh release delete-asset cache -R "$GITHUB_REPOSITORY" "$old" -y
+              gh release delete-asset cache -R "$GITHUB_REPOSITORY" "$old.sha256" -y || true
+            done
+          echo "key=${name%.tar.zst}" >> "$GITHUB_OUTPUT"
+
+      - name: Save the cache to Actions
+        if: env.DRY_RUN != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/archive
+          key: ${{ steps.store.outputs.key }}
+
+      - name: Push houritsu
+        if: env.DRY_RUN != 'true'
+        env:
+          DEPLOY_KEY: ${{ secrets.HOURITSU_DEPLOY_KEY }}
+        run: |
+          key=$RUNNER_TEMP/deploy_key
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$DEPLOY_KEY" > "$key")
+          gh api meta --jq '.ssh_keys[] | "github.com " + .' > "$RUNNER_TEMP/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+          git -C ~/houritsu push -f git@github.com:Kohei-Wada/houritsu.git main upcoming
+          git -C ~/houritsu rev-parse main upcoming
