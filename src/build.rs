@@ -23,7 +23,7 @@ const README: &str = include_str!("../assets/README.md");
 const README_JA: &str = include_str!("../assets/README.ja.md");
 const LICENSE: &str = include_str!("../assets/LICENSE");
 // git's built-in markdown diff driver names the enclosing heading (the article) in hunk headers.
-const GITATTRIBUTES: &str = "*.md diff=markdown\n";
+const GITATTRIBUTES: &str = "*.md diff=markdown linguist-detectable\n";
 
 pub struct Options {
     pub law_type: Option<String>,
@@ -411,7 +411,7 @@ mod tests {
         assert!(out.join("laws/act/323/323AC1000000178.md").exists()); // working tree checked out
         assert_eq!(
             sh(&out, &["show", "main:.gitattributes"]),
-            "*.md diff=markdown\n"
+            "*.md diff=markdown linguist-detectable\n"
         );
         let root = sh(&out, &["rev-list", "--max-parents=0", "main"]);
         assert_eq!(
