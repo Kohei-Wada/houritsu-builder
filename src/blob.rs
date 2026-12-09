@@ -12,7 +12,7 @@ use crate::cache::Cache;
 use crate::fastimport::write_blob;
 use crate::fidelity::check_doc;
 use crate::frontmatter::frontmatter;
-use crate::history::Revision;
+use crate::history::{Repeal, Revision};
 use crate::lint::Linter;
 use crate::render::{is_extract, law_body, parse, render_doc, Counts};
 
@@ -28,6 +28,7 @@ pub fn text(
     rev: &Value,
     law_full_text: &str,
     revision_id: &str,
+    repeal: Option<&Repeal>,
 ) -> anyhow::Result<(String, Counts)> {
     let engine = &base64::engine::general_purpose::STANDARD;
     let bytes = engine
@@ -39,7 +40,12 @@ pub fn text(
     let rendered = render_doc(&doc, Some(revision_id)).with_context(|| revision_id.to_string())?;
     check_doc(&doc, &rendered.markdown, revision_id)?;
     Ok((
-        frontmatter(law_info, rev, is_extract(law_body(&doc)?)) + &rendered.markdown,
+        frontmatter(
+            law_info,
+            rev,
+            is_extract(law_body(&doc)?),
+            repeal.map(|p| (p.date.as_str(), p.status.as_str())),
+        ) + &rendered.markdown,
         rendered.unknown,
     ))
 }
@@ -62,6 +68,7 @@ fn render(
         &r.rev,
         data.law_full_text.as_deref().unwrap_or_default(),
         r.revision_id(),
+        r.repeal.as_ref(),
     )?;
     let warnings = match linter {
         Some(l) => l.check(

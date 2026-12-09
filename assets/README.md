@@ -37,7 +37,10 @@ Information Protection Act, and `git show <commit>` is what one amendment change
   A 附則 that e-Gov publishes only in part is marked the same way in its heading:
   `## 附　則（平成一九年三月三一日法律第二三号　抄）`, or `## 附　則　抄` for the law's own.
 - A repealed law's file is deleted in the repealing law's commit; its history stays in
-  `git log -- <file>`.
+  `git log -- <file>`. The exception is a repealed law that e-Gov keeps amending (about a dozen,
+  e.g. 地方法人特別税等に関する暫定措置法): its file stays, the later amendments are ordinary
+  commits, and the frontmatter has `repealed:` with the repeal's `date` and `status`
+  (`Repeal` or `Expire`). `main` holds the laws in force plus these.
 
 ## Limits
 

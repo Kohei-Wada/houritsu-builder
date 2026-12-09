@@ -155,14 +155,23 @@ A repeal is a commit like any other. e-Gov lists repealed laws, and the repeal i
 revision with status `Repeal` (or `UnEnforced` with a `repeal_status` other than
 `None`) whose amending law is the repealing law and whose
 enforcement date is the repeal date. That revision deletes the file in the
-repealing law's commit, so `HEAD` holds only laws in force and `git log -- <file>`
-still shows the whole life of a law. Laws repealed but kept in force for transition
-(`remain_in_force`) are deleted too. A repeal of a law with no earlier revision in
-the data adds nothing, and any
-later revision of a repealed law is ignored, even one dated the same day and ordered after
-the repeal (e-Gov lists it as enforced just before the repeal; 独立行政法人国立女性教育会館法
-on 2026-04-01 was the one case). The frontmatter has no repeal field: a file exists only
-while its law is in force.
+repealing law's commit, and `git log -- <file>` still shows the whole life of a law. Laws
+repealed but kept in force for transition (`remain_in_force`) are deleted too. A repeal of a
+law with no earlier revision in the data adds nothing, and any later revision of a repealed
+law is ignored, even one dated the same day and ordered after the repeal (e-Gov lists it as
+enforced just before the repeal; 独立行政法人国立女性教育会館法 on 2026-04-01 was the one case).
+
+The exception is a repealed law that e-Gov keeps amending (#22; 13 laws on 2026-12-09: 9 such
+as 地方法人特別税等に関する暫定措置法, repealed 2019-10-01 and amended through 令和8年法律第2号,
+and 4 whose first row is already the repeal, such as 簡易生命保険法). e-Gov marks every row
+after the repeal `Repeal`, so a row counts as an amendment when its amending law is not the
+repeal's and its text (without whitespace) differs from the last kept row's. A law with at least
+one such row keeps its file: the repeal commit writes the repeal row's text with `repealed:` in
+the frontmatter (created there when it is the law's first row), and each amendment is an
+ordinary commit. Other rows after the repeal are dropped. `remain_in_force` is not used: two
+`Expire` laws with `remain_in_force: false` are still amended. So `main` holds the laws in force
+plus these few. `verify` cannot tell such a law without every revision's text, so it takes the
+file's `repealed:` as given and checks its date and status against e-Gov's first repeal row.
 
 ## Repository layout (houritsu)
 
@@ -217,6 +226,8 @@ source: https://laws.e-gov.go.jp/law/415AC0000000057
 An amendment not yet dated has `enforced: "undetermined"` instead of e-Gov's 2117 placeholder.
 When e-Gov words the day, `enforcement_comment: 政令で定める日…` follows `enforced`.
 When e-Gov publishes only part of the main provision, `extract: true` follows `revision_id`.
+A repealed law that e-Gov keeps amending has, next, `repealed:` with the repeal's `date` and
+`status` (`Repeal` or `Expire`, e-Gov's `repeal_status`).
 
 Keys are stable across builds; tools may rely on them.
 

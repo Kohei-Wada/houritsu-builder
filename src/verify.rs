@@ -11,6 +11,7 @@ use anyhow::{bail, Context};
 use crate::api::Api;
 use crate::blob::text;
 use crate::fetch::{jst, LAW_DATA_PARAMS};
+use crate::history::first_repeal;
 
 const DIFF_LINES: usize = 40;
 
@@ -196,12 +197,27 @@ pub fn check(api: &dyn Api, local: &Local) -> anyhow::Result<Verdict> {
             diff: String::new(),
         });
     };
+    // Whether e-Gov amends the law after its repeal takes every revision's text to tell, so the
+    // file's own marker decides that; its date and status are checked.
+    let repeal = local
+        .content
+        .split(|&b| b == b'\n')
+        .take_while(|l| *l != b"amendment:")
+        .any(|l| l == b"repealed:")
+        .then(|| {
+            first_repeal(
+                &list["law_info"],
+                list["revisions"].as_array().map_or(&[], Vec::as_slice),
+            )
+        })
+        .flatten();
     let data = api.get_json(&format!("law_data/{rid}"), LAW_DATA_PARAMS)?;
     let (egov, _) = text(
         &list["law_info"],
         rev,
         data["law_full_text"].as_str().unwrap_or_default(),
         &rid,
+        repeal.as_ref(),
     )?;
     if egov.as_bytes() == local.content {
         return Ok(Verdict::Match);
@@ -272,7 +288,7 @@ mod tests {
                 .unwrap();
             let data = &self.responses[&format!("law_data/{RID}")];
             let full = data["law_full_text"].as_str().unwrap();
-            text(&list["law_info"], rev, full, RID)
+            text(&list["law_info"], rev, full, RID, None)
                 .unwrap()
                 .0
                 .into_bytes()
@@ -319,6 +335,35 @@ mod tests {
                 format!("law_data/{RID} {LAW_DATA_PARAMS:?}"),
             ]
         );
+    }
+
+    #[test]
+    fn a_kept_repealed_law_is_checked_with_e_gov_s_repeal() {
+        let mut api = Fake::new();
+        let list = api
+            .responses
+            .get_mut(&format!("law_revisions/{LAW_ID}"))
+            .unwrap();
+        let revs = list["revisions"].as_array_mut().unwrap();
+        let mut repeal = revs[0].clone();
+        repeal["law_revision_id"] = Value::from(format!("{LAW_ID}_20190401_999AC0000000001"));
+        repeal["amendment_enforcement_date"] = Value::from("2019-04-01");
+        repeal["repeal_status"] = Value::from("Expire");
+        revs.push(repeal);
+        let built = String::from_utf8(api.rendered()).unwrap().replacen(
+            "amendment:\n",
+            "repealed:\n  date: 2019-04-01\n  status: \"Expire\"\namendment:\n",
+            1,
+        );
+        assert_eq!(
+            check(&api, &local(built.clone().into_bytes())).unwrap(),
+            Verdict::Match
+        );
+        let wrong = built.replace("2019-04-01\n  status", "2019-04-02\n  status");
+        assert!(matches!(
+            check(&api, &local(wrong.into_bytes())).unwrap(),
+            Verdict::Mismatch { .. }
+        ));
     }
 
     #[test]
