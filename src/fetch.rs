@@ -78,17 +78,29 @@ fn law_id(law: &Value) -> String {
         .to_string()
 }
 
-pub fn today_jst() -> String {
-    let secs = SystemTime::now()
+pub fn unix_now() -> i64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
-        .as_secs() as i64;
-    jst(secs)[..10].to_string()
+        .as_secs() as i64
+}
+
+pub fn today_jst() -> String {
+    jst(unix_now())[..10].to_string()
 }
 
 /// A Unix time as e-Gov writes its `updated` times, e.g. 2026-11-02T15:12:30+09:00.
 pub fn jst(unix: i64) -> String {
-    let secs = unix + 9 * 3600;
+    rfc3339(unix, 9)
+}
+
+/// A Unix time in UTC, e.g. 2026-11-02T06:12:30Z.
+pub fn utc(unix: i64) -> String {
+    rfc3339(unix, 0)
+}
+
+fn rfc3339(unix: i64, offset_hours: i64) -> String {
+    let secs = unix + offset_hours * 3600;
     let z = secs.div_euclid(86400) + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;
@@ -99,8 +111,12 @@ pub fn jst(unix: i64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     let s = secs.rem_euclid(86400);
+    let zone = match offset_hours {
+        0 => "Z".to_string(),
+        h => format!("{h:+03}:00"),
+    };
     format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}+09:00",
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}{zone}",
         s / 3600,
         s / 60 % 60,
         s % 60
@@ -249,7 +265,17 @@ struct Run<'a> {
     cache: &'a Cache,
     log: &'a (dyn Fn(&str) + Sync),
     stats: Mutex<Stats>,
+    failures: Mutex<BTreeMap<String, u64>>,
     new_amendments: Mutex<HashSet<String>>,
+}
+
+/// What went wrong, without the URL: `404` or `gave up after 5 attempts`.
+fn cause(error: &str) -> &str {
+    if error.starts_with("404 ") {
+        "404"
+    } else {
+        error.split_once(": ").map_or(error, |(c, _)| c)
+    }
 }
 
 impl Run<'_> {
@@ -261,6 +287,12 @@ impl Run<'_> {
         let mut stats = self.stats.lock().unwrap();
         self.cache.record_failure(kind, key, &e.0)?;
         *stats.get_mut("failed").unwrap() += 1;
+        *self
+            .failures
+            .lock()
+            .unwrap()
+            .entry(format!("{kind} {}", cause(&e.0)))
+            .or_default() += 1;
         Ok(())
     }
 
@@ -361,6 +393,7 @@ pub fn fetch(
             ("fetched", 0),
             ("failed", 0),
         ])),
+        failures: Mutex::new(BTreeMap::new()),
         new_amendments: Mutex::new(HashSet::new()),
     };
     let (mut done, mut queried, mut step) = (HashSet::new(), HashSet::new(), 0);
@@ -383,6 +416,8 @@ pub fn fetch(
         found.sort();
         targets = amended_by(client, &found, o, &types, &done)?;
     }
+    let failures = run.failures.into_inner().unwrap();
+    log(&serde_json::json!({ "failures": failures }).to_string());
     Ok(run.stats.into_inner().unwrap())
 }
 
@@ -402,6 +437,7 @@ mod tests {
     fn writes_times_as_e_gov_does() {
         assert_eq!(jst(1793819211), "2026-11-05T04:06:51+09:00");
         assert_eq!(jst(-1), "1970-01-01T08:59:59+09:00");
+        assert_eq!(utc(1793819211), "2026-11-04T19:06:51Z");
         assert_eq!(today_jst().len(), 10);
     }
 
@@ -545,6 +581,75 @@ mod tests {
         assert!(std::fs::read_to_string(d.path().join("failures.jsonl"))
             .unwrap()
             .contains("law_revisions"));
+    }
+
+    #[test]
+    fn fetch_logs_this_runs_failures_by_kind_and_cause() {
+        let d = tempfile::tempdir().unwrap();
+        let cache = Cache::new(d.path());
+        cache
+            .record_failure("law_data", "EARLIER", "404 https://x/law_data/EARLIER")
+            .unwrap();
+        let gave_up = |url: &str| {
+            Err(ApiError(format!(
+                "gave up after 5 attempts: {url}: HTTPError(503)"
+            )))
+        };
+        let fake = Fake::new(vec![
+            ("law_revisions/A", fixed(revs("A", &["A_1", "A_2", "A_3"]))),
+            (
+                "law_revisions/B",
+                Box::new(move |_| gave_up("https://x/law_revisions/B")),
+            ),
+            (
+                "law_data/A_1",
+                Box::new(|_| Err(ApiError("404 https://x/law_data/A_1".into()))),
+            ),
+            (
+                "law_data/A_2",
+                Box::new(|_| Err(ApiError("404 https://x/law_data/A_2".into()))),
+            ),
+            (
+                "law_data/A_3",
+                Box::new(move |_| gave_up("https://x/law_data/A_3")),
+            ),
+        ]);
+        let lines = Mutex::new(vec![]);
+        fetch(
+            &fake,
+            &cache,
+            &Options {
+                law_ids: vec!["A".into(), "B".into()],
+                ..opts()
+            },
+            &|l| lines.lock().unwrap().push(l.to_string()),
+        )
+        .unwrap();
+        assert_eq!(
+            lines.into_inner().unwrap().last().unwrap(),
+            r#"{"failures":{"law_data 404":2,"law_data gave up after 5 attempts":1,"law_revisions gave up after 5 attempts":1}}"#
+        );
+    }
+
+    #[test]
+    fn fetch_logs_an_empty_summary_when_nothing_failed() {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(vec![("law_revisions/A", fixed(revs("A", &[])))]);
+        let lines = Mutex::new(vec![]);
+        fetch(
+            &fake,
+            &Cache::new(d.path()),
+            &Options {
+                law_ids: vec!["A".into()],
+                ..opts()
+            },
+            &|l| lines.lock().unwrap().push(l.to_string()),
+        )
+        .unwrap();
+        assert_eq!(
+            lines.into_inner().unwrap().last().unwrap(),
+            r#"{"failures":{}}"#
+        );
     }
 
     #[test]

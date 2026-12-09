@@ -8,6 +8,8 @@ use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use serde_json::{json, Value};
 
+use crate::fetch::{unix_now, utc};
+
 #[derive(Clone)]
 pub struct Cache {
     pub root: PathBuf,
@@ -74,7 +76,11 @@ impl Cache {
             .create(true)
             .append(true)
             .open(self.root.join("failures.jsonl"))?;
-        writeln!(f, "{}", json!({"kind": kind, "key": key, "error": error}))?;
+        writeln!(
+            f,
+            "{}",
+            json!({"kind": kind, "key": key, "error": error, "at": utc(unix_now())})
+        )?;
         Ok(())
     }
 
@@ -157,17 +163,20 @@ mod tests {
         let c = Cache::new(d.path());
         c.record_failure("law_data", "R1", "boom").unwrap();
         c.record_failure("law_revisions", "L1", "boom2").unwrap();
-        let keys: Vec<String> = fs::read_to_string(d.path().join("failures.jsonl"))
+        let lines: Vec<Value> = fs::read_to_string(d.path().join("failures.jsonl"))
             .unwrap()
             .lines()
-            .map(|l| {
-                serde_json::from_str::<Value>(l).unwrap()["key"]
-                    .as_str()
-                    .unwrap()
-                    .to_string()
-            })
+            .map(|l| serde_json::from_str(l).unwrap())
             .collect();
+        let keys: Vec<&str> = lines.iter().map(|l| l["key"].as_str().unwrap()).collect();
         assert_eq!(keys, ["R1", "L1"]);
+        for l in &lines {
+            let at = l["at"].as_str().unwrap();
+            assert!(
+                at.starts_with("20") && at.ends_with('Z') && at.len() == 20,
+                "{at}"
+            );
+        }
     }
 
     #[test]
@@ -196,5 +205,21 @@ mod tests {
             .unwrap();
         c.record_failure("revisions", "B", "404 u").unwrap();
         assert_eq!(c.not_found().unwrap(), HashSet::from(["A_1_X".to_string()]));
+    }
+
+    #[test]
+    fn not_found_reads_lines_recorded_without_a_time() {
+        let d = tempfile::tempdir().unwrap();
+        let c = Cache::new(d.path());
+        fs::write(
+            d.path().join("failures.jsonl"),
+            "{\"kind\": \"law_data\", \"key\": \"OLD\", \"error\": \"404 u\"}\n",
+        )
+        .unwrap();
+        c.record_failure("law_data", "NEW", "404 u").unwrap();
+        assert_eq!(
+            c.not_found().unwrap(),
+            HashSet::from(["OLD".to_string(), "NEW".to_string()])
+        );
     }
 }
