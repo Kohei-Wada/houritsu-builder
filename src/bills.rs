@@ -8,7 +8,6 @@ use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use regex::Regex;
 use serde_json::Value;
@@ -120,14 +119,11 @@ impl Bills {
 
 /// Refreshes the cached bill list; a failure keeps the previous one.
 pub fn fetch(cache: &Cache) -> anyhow::Result<()> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(120))
-        .user_agent(crate::api::USER_AGENT)
-        .build();
     let mut body = Vec::new();
-    agent
+    crate::api::agent()
         .get(SOURCE)
         .call()?
+        .into_body()
         .into_reader()
         .read_to_end(&mut body)?;
     Bills::parse(&body)?;
