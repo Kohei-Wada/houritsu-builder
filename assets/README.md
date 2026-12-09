@@ -25,7 +25,8 @@ Information Protection Act, and `git show <commit>` is what one amendment change
   where the bill's 理由 is). `Skipped-Revision` names a revision
   e-Gov has no text for, or only an empty one; the commit's diff covers it too.
   git cannot record dates before 1970, so earlier ones are recorded as 1970-01-02; the real
-  date is in the `Enforced` trailer and the frontmatter.
+  date is in the `Enforced` trailer and the frontmatter, and in the commit dates of the
+  [jj edition](#jj-edition).
 - An amendment whose enforcement day is not fixed yet has `enforced: "undetermined"` and
   `Enforced: undetermined`, and is the last commit on `upcoming` (dated 2117-12-31, the
   placeholder e-Gov uses). `enforcement_comment` in the frontmatter words the day as the
@@ -83,6 +84,27 @@ git log -L '/^##*  *第十六条/,/^##*  *第十七条/:laws/act/415/415AC000000
 
 This takes the first match, the main text. For an article of a 附則, start the range at
 that 附則's heading, which names its amending law: `/^## 附　則（令和二年/,/^## 附　則/`.
+
+## jj edition
+
+The `jj` release has `main` as a [jj](https://jj-vcs.github.io/jj/) repository in which
+commits before 1970 carry their real enforcement date instead of 1970-01-02, so
+`jj log -r 'author_date(before:"1900-01-01")'` lists the Meiji-era commits. It is a colocated
+repository (jj on a git backend) with `main` checked out, rebuilt with every daily build, and
+offered only as a download. Its commit IDs differ from this repository's.
+
+Take the newest `houritsu-jj-<date>.tar.zst` from the release (about 190 MB) and its
+`.sha256`, then:
+
+```sh
+sha256sum -c houritsu-jj-<date>.tar.zst.sha256
+zstd -d --long=31 -c houritsu-jj-<date>.tar.zst | tar -x   # creates houritsu-jj/
+cd houritsu-jj && jj log
+```
+
+`--long=31` is required: the archive uses a 2 GiB window, so unpacking takes about 2 GiB of
+memory. It is built with jj 0.48. Plain git works in it but cannot show the dates before
+1970: `git log` prints them as 1970-01-01, and `git fsck` reports them as `badDate`.
 
 ## 出典 / Source
 

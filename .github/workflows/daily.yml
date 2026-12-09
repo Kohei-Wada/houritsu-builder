@@ -1,5 +1,6 @@
 # Daily houritsu build: fetch what e-Gov changed, rebuild, check, store the cache, force-push
-# Kohei-Wada/houritsu. A failed scheduled run emails the repository owner.
+# Kohei-Wada/houritsu, then build the jj edition and attach it to houritsu's `jj` release.
+# A failed scheduled run emails the repository owner.
 #
 # State is the fetch cache (~5 GB as per-file gzip), stored as `pack | zstd --long=31` (~380 MB):
 # canonically as dated assets of the `cache` release (newest 2 kept), with the Actions cache as
@@ -19,6 +20,7 @@ on:
     paths:
       - .github/workflows/daily.yml
       - src/archive.rs
+      - src/realdates.rs
 
 # One fetch at a time keeps e-Gov at the builder's 2 workers.
 concurrency:
@@ -174,3 +176,103 @@ jobs:
           export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
           git -C ~/houritsu push -f git@github.com:Kohei-Wada/houritsu.git main upcoming
           git -C ~/houritsu rev-parse main upcoming
+
+      # The jj edition: main with real pre-1970 dates, as a colocated jj repository with its
+      # working copy, attached to houritsu's `jj` release. It comes after the push, so a failure
+      # here leaves the cache and the published history as they are; the run still fails, so
+      # the failure gets noticed.
+      - name: Install jj
+        env:
+          JJ_VERSION: 0.48.0
+          JJ_SHA256: 8b9f6a597d9c06a6e12cc4462438ce0b19c8bf493344423f8d66a099601ffd2e
+        run: |
+          tarball=$RUNNER_TEMP/jj.tar.gz
+          curl -fsSL -o "$tarball" \
+            "https://github.com/jj-vcs/jj/releases/download/v$JJ_VERSION/jj-v$JJ_VERSION-x86_64-unknown-linux-musl.tar.gz"
+          echo "$JJ_SHA256  $tarball" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$tarball" -C "$RUNNER_TEMP/bin" ./jj
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/jj" --version
+
+      - name: Build the jj edition
+        id: jj
+        env:
+          TZ: UTC
+        run: |
+          set -o pipefail
+          git --version
+          mkdir -p ~/jj
+          stats=$("$BUILDER" real-dates --from ~/houritsu --out ~/jj/houritsu-jj)
+          echo "$stats"
+          before=$(jq .before_1970 <<< "$stats")
+          (cd ~/jj/houritsu-jj && jj git init --colocate)
+          name=houritsu-jj-$(date -u +%Y%m%dT%H%M%SZ).tar.zst
+          start=$SECONDS
+          tar -C ~/jj -cf - houritsu-jj | zstd -19 --long=31 -T0 -q -o ~/jj/"$name"
+          echo "$name: $(stat -c %s ~/jj/"$name") bytes, compressed in $(( SECONDS - start )) s"
+          rm -rf ~/jj/houritsu-jj
+
+          # check what a user unpacks
+          check=$RUNNER_TEMP/jj-check
+          mkdir -p "$check"
+          zstd -d --long=31 -c -q ~/jj/"$name" | tar -x -C "$check"
+          repo=$check/houritsu-jj
+          jj -R "$repo" status
+          jj -R "$repo" log --no-graph -r 'author_date(before:"1873-01-01")' \
+            -T 'author.timestamp() ++ " | " ++ committer.timestamp() ++ " | " ++ description.first_line() ++ "\n"'
+          n=$(jj -R "$repo" log --no-graph -r 'author_date(before:"1970-01-01")' -T 'commit_id ++ "\n"' | wc -l)
+          echo "jj shows $n commits before 1970; real-dates wrote $before"
+          if [ "$n" -eq 0 ] || [ "$n" -ne "$before" ]; then
+            echo "::error::jj shows $n commits before 1970, expected $before"
+            exit 1
+          fi
+          if [ -n "$(git -C "$repo" status --porcelain)" ]; then
+            echo "::error::the unpacked working copy is not clean"
+            exit 1
+          fi
+          rm -rf "$check"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "target=$(git -C ~/houritsu rev-parse main)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the jj edition
+        env:
+          GH_TOKEN: ${{ secrets.HOURITSU_RELEASE_TOKEN }}
+          NAME: ${{ steps.jj.outputs.name }}
+          TARGET: ${{ steps.jj.outputs.target }}
+          REPO: Kohei-Wada/houritsu
+        run: |
+          if [ "$DRY_RUN" = true ]; then
+            echo "::notice::dry run: $NAME not uploaded"
+            exit 0
+          fi
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::secret HOURITSU_RELEASE_TOKEN is not set: $NAME not uploaded"
+            exit 0
+          fi
+          cd ~/jj
+          sha256sum "$NAME" > "$NAME.sha256"
+          sha=$(cut -d' ' -f1 "$NAME.sha256")
+          size=$(stat -c %s "$NAME")
+          if ! gh release view jj -R "$REPO" > /dev/null 2>&1; then
+            gh release create jj -R "$REPO" --target "$TARGET" --title "jj edition" --notes \
+              "main with real enforcement dates before 1970, as a colocated jj repository. See the README."
+          fi
+          # new names only: --clobber would delete the old asset before uploading
+          gh release upload jj -R "$REPO" "$NAME" "$NAME.sha256"
+          got=$(gh api "repos/$REPO/releases/tags/jj" \
+            --jq ".assets[] | select(.name == \"$NAME\") | [.state, .size, .digest] | @tsv")
+          if [ "$got" != "$(printf 'uploaded\t%s\tsha256:%s' "$size" "$sha")" ]; then
+            echo "::error::uploaded asset does not match: $got"
+            exit 1
+          fi
+          # main is force-pushed: keep the tag on the main the newest archive was built from,
+          # so it does not hold an old history alive
+          gh api -X PATCH "repos/$REPO/git/refs/tags/jj" -f sha="$TARGET" -F force=true --jq .object.sha
+          gh api "repos/$REPO/releases/tags/jj" --jq '.assets[].name' |
+            grep -E '^houritsu-jj-[0-9TZ]+\.tar\.zst$' | sort -r | tail -n +3 |
+            while read -r old; do
+              echo "deleting $old"
+              gh release delete-asset jj -R "$REPO" "$old" -y
+              gh release delete-asset jj -R "$REPO" "$old.sha256" -y || true
+            done
