@@ -26,7 +26,13 @@ fn v(value: Option<&Value>) -> String {
     }
 }
 
-pub fn frontmatter(law_info: &Value, rev: &Value, extract: bool) -> String {
+/// `repeal` is the date and status of the repeal of a law e-Gov keeps amending afterwards.
+pub fn frontmatter(
+    law_info: &Value,
+    rev: &Value,
+    extract: bool,
+    repeal: Option<(&str, &str)>,
+) -> String {
     let law_id = law_info["law_id"].as_str().unwrap_or_default();
     let mut out = vec!["---".to_string()];
     for (k, val) in [
@@ -47,6 +53,11 @@ pub fn frontmatter(law_info: &Value, rev: &Value, extract: bool) -> String {
     // e-Gov publishes only part of the main provision (render::is_extract)
     if extract {
         out.push("extract: true".to_string());
+    }
+    if let Some((date, status)) = repeal {
+        out.push("repealed:".to_string());
+        out.push(format!("  date: {}", v(Some(&Value::from(date)))));
+        out.push(format!("  status: {}", json_str(status)));
     }
     out.push("amendment:".to_string());
     for (k, key) in [
@@ -110,7 +121,7 @@ mod tests {
     #[test]
     fn exact() {
         assert_eq!(
-            frontmatter(&law_info(), &rev(), false),
+            frontmatter(&law_info(), &rev(), false, None),
             "---\n\
              law_id: \"415AC0000000057\"\n\
              law_num: \"平成十五年法律第五十七号\"\n\
@@ -136,7 +147,7 @@ mod tests {
         let mut r = rev();
         r["abbrev"] = Value::Null;
         r["amendment_enforcement_date"] = Value::Null;
-        let out = frontmatter(&law_info(), &r, false);
+        let out = frontmatter(&law_info(), &r, false, None);
         assert!(out.contains("abbrev: null") && out.contains("  enforced: null"));
         assert!(!out.contains("CurrentEnforced") && !out.contains("updated"));
     }
@@ -147,7 +158,7 @@ mod tests {
         r["amendment_enforcement_date"] = json!("2117-12-31");
         r["amendment_enforcement_comment"] =
             json!("公布の日から起算して三年を超えない範囲内において政令で定める日");
-        assert!(frontmatter(&law_info(), &r, false).contains(
+        assert!(frontmatter(&law_info(), &r, false, None).contains(
             "  enforced: \"undetermined\"\n  \
              enforcement_comment: \"公布の日から起算して三年を超えない範囲内において政令で定める日\"\n\
              source:"
@@ -156,7 +167,7 @@ mod tests {
 
     #[test]
     fn extract_follows_revision_id() {
-        assert!(frontmatter(&law_info(), &rev(), true).contains(
+        assert!(frontmatter(&law_info(), &rev(), true, None).contains(
             "revision_id: \"415AC0000000057_20261001_507AC0000000070\"\n\
              extract: true\n\
              amendment:\n"
@@ -164,9 +175,22 @@ mod tests {
     }
 
     #[test]
+    fn repeal_follows_revision_id() {
+        assert!(
+            frontmatter(&law_info(), &rev(), false, Some(("2019-10-01", "Expire"))).contains(
+                "revision_id: \"415AC0000000057_20261001_507AC0000000070\"\n\
+             repealed:\n  \
+             date: 2019-10-01\n  \
+             status: \"Expire\"\n\
+             amendment:\n"
+            )
+        );
+    }
+
+    #[test]
     fn quotes_escape() {
         let mut r = rev();
         r["law_title"] = json!("a\"b:c");
-        assert!(frontmatter(&law_info(), &r, false).contains("title: \"a\\\"b:c\""));
+        assert!(frontmatter(&law_info(), &r, false, None).contains("title: \"a\\\"b:c\""));
     }
 }

@@ -137,7 +137,7 @@ fn stream(
         .iter()
         .chain(upcoming)
         .flat_map(|g| &g.revisions)
-        .filter(|r| !r.repealed())
+        .filter(|r| !r.deletes())
         .collect();
     let keys: HashMap<String, String> = all
         .par_iter()
@@ -204,7 +204,7 @@ fn stream(
             for (i, g) in groups.iter().enumerate() {
                 let (mut blobs, mut deleted) = (BTreeMap::new(), BTreeSet::new());
                 for r in &g.revisions {
-                    if r.repealed() {
+                    if r.deletes() {
                         deleted.insert(r.path());
                         continue;
                     }
@@ -608,6 +608,56 @@ mod tests {
             .count(),
             4
         );
+    }
+
+    #[test]
+    fn repealed_law_e_gov_keeps_amending_stays_with_a_marker() {
+        let (d, cache) = fixture_cache();
+        let rows = [
+            (
+                "20250401_999AC0000000001",
+                2,
+                "国民の祝日に関する法律を廃止する法律",
+            ),
+            ("20260101_999AC0000000002", 1, "改正法"),
+            ("20260201_999AC0000000003", 1, "同じ本文の改正法"),
+        ];
+        edit_revisions(&cache, |revs| {
+            for (suffix, text, title) in rows {
+                let mut r = revs[0].clone();
+                let (date, amend) = suffix.split_once('_').unwrap();
+                r["law_revision_id"] = json!(format!("{LAW_ID}_{suffix}"));
+                r["amendment_enforcement_date"] =
+                    json!(format!("{}-{}-{}", &date[..4], &date[4..6], &date[6..]));
+                r["amendment_law_id"] = json!(amend);
+                r["amendment_law_title"] = json!(title);
+                r["current_revision_status"] = json!("Repeal");
+                r["repeal_status"] = json!("Repeal");
+                let from =
+                    cache.data_path(&format!("{LAW_ID}_{}", crate::testutil::SUFFIXES[text]));
+                let data = cache.read(&from).unwrap();
+                cache
+                    .write(&cache.data_path(&format!("{LAW_ID}_{suffix}")), &data)
+                    .unwrap();
+                revs.insert(0, r);
+            }
+        });
+        let out = d.path().join("out");
+        assert_eq!(build(&cache, &out, &opts(true, 1)).unwrap().commits_main, 5);
+        let file = format!("laws/act/323/{LAW_ID}.md");
+        let md = sh(&out, &["show", &format!("main:{file}")]);
+        assert!(md.contains(&format!(
+            "revision_id: \"{LAW_ID}_20260101_999AC0000000002\"\n\
+             repealed:\n  date: 2025-04-01\n  status: \"Repeal\"\n"
+        )));
+        assert_eq!(
+            sh(&out, &["log", "--format=%s", "main", "--", &file])
+                .lines()
+                .count(),
+            5
+        );
+        assert!(sh(&out, &["log", "-1", "--format=%B", "main~1"]).contains("（廃止）"));
+        assert!(!sh(&out, &["log", "-1", "--format=%B", "main"]).contains("（廃止）"));
     }
 
     #[test]

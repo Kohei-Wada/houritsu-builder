@@ -70,6 +70,9 @@ pub fn input_key(cache: &Cache, r: &Revision) -> anyhow::Result<String> {
     h.update(fs::read(cache.data_path(r.revision_id()))?);
     h.update([0]);
     h.update(canonical(&json!([&*r.law_info, &r.rev])));
+    if let Some(p) = &r.repeal {
+        h.update(canonical(&json!([&p.date, &p.status])));
+    }
     Ok(hex(&h.finalize()))
 }
 

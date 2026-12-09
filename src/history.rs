@@ -38,6 +38,54 @@ pub struct Revision {
     /// Earlier revisions e-Gov has no text for, or an empty one, so this revision's diff covers
     /// them too.
     pub skipped: Vec<String>,
+    /// A repealed revision's text without whitespace, to tell an amendment after the repeal from
+    /// a duplicate of it.
+    pub body: Option<String>,
+    /// Set on the revisions of a repealed law that e-Gov keeps amending: its file stays.
+    pub repeal: Option<Repeal>,
+}
+
+/// The repeal of a law whose file is kept, written to its frontmatter as `repealed:`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Repeal {
+    pub revision_id: String,
+    pub date: String,
+    /// e-Gov's `repeal_status`: `Repeal` or `Expire`.
+    pub status: String,
+}
+
+impl Repeal {
+    fn of(r: &Revision) -> Repeal {
+        Repeal {
+            revision_id: r.revision_id().to_string(),
+            date: or_str(r.enforced(), or_str(r.promulgated(), "")).to_string(),
+            status: match as_str(r.rev.get("repeal_status")) {
+                Some(s) if !s.is_empty() && s != "None" => s,
+                _ => "Repeal",
+            }
+            .to_string(),
+        }
+    }
+}
+
+/// The repeal of the law `law_revisions` lists, the first repealed revision in order.
+pub fn first_repeal(law_info: &Value, revisions: &[Value]) -> Option<Repeal> {
+    let info = Arc::new(law_info.clone());
+    let mut revs: Vec<Revision> = revisions
+        .iter()
+        .map(|rev| Revision {
+            law_id: as_str(info.get("law_id")).unwrap_or_default().to_string(),
+            law_num: String::new(),
+            law_type: String::new(),
+            law_info: info.clone(),
+            rev: rev.clone(),
+            skipped: vec![],
+            body: None,
+            repeal: None,
+        })
+        .collect();
+    revs.sort_by_cached_key(order);
+    revs.iter().find(|r| r.repealed()).map(Repeal::of)
 }
 
 impl Revision {
@@ -73,6 +121,20 @@ impl Revision {
     pub fn repealed(&self) -> bool {
         self.status() == Some("Repeal")
             || as_str(self.rev.get("repeal_status")).is_some_and(|s| !s.is_empty() && s != "None")
+    }
+
+    /// Deletes the law's file: a repeal of a law e-Gov does not amend afterwards.
+    pub fn deletes(&self) -> bool {
+        self.repealed() && self.repeal.is_none()
+    }
+
+    /// The revision that repeals the law, not one amending it after the repeal.
+    pub fn is_the_repeal(&self) -> bool {
+        self.repealed()
+            && self
+                .repeal
+                .as_ref()
+                .is_none_or(|p| p.revision_id == self.revision_id())
     }
 
     fn status(&self) -> Option<&str> {
@@ -146,7 +208,11 @@ impl Group {
                 "- {}（{}）{}",
                 r.title(),
                 r.law_num,
-                if r.repealed() { "（廃止）" } else { "" }
+                if r.is_the_repeal() {
+                    "（廃止）"
+                } else {
+                    ""
+                }
             ));
         }
         lines.push(String::new());
@@ -216,6 +282,8 @@ pub fn load_revisions(cache: &Cache, law_type: Option<&str>) -> anyhow::Result<L
             law_info: info.clone(),
             rev: r,
             skipped: vec![],
+            body: None,
+            repeal: None,
         })
         .collect();
         if revs.is_empty() {
@@ -237,6 +305,9 @@ pub fn load_revisions(cache: &Cache, law_type: Option<&str>) -> anyhow::Result<L
             .map(|r| r.revision_id().to_string())
             .collect();
         let mut revs = revs;
+        revs.par_iter_mut()
+            .filter(|r| r.repealed())
+            .for_each(|r| r.body = body(cache, r.revision_id()));
         revs.sort_by_cached_key(order);
         let mut pending = vec![];
         for mut r in revs {
@@ -252,30 +323,38 @@ pub fn load_revisions(cache: &Cache, law_type: Option<&str>) -> anyhow::Result<L
     Ok(loaded)
 }
 
-/// e-Gov's text has only the title: the main provision, not an excerpt, and every supplementary
-/// one are empty (the first 7 revisions of 地方税法, all dated 2017-04-01). A text that cannot be
-/// read is not empty: rendering reports it.
-fn empty_text(cache: &Cache, revision_id: &str) -> bool {
+/// The XML of a revision's `law_full_text`, if it has one that decodes.
+fn full_text(cache: &Cache, revision_id: &str) -> Option<String> {
     #[derive(serde::Deserialize)]
     struct Data {
         law_full_text: Option<String>,
     }
-    let path = cache.data_path(revision_id);
+    let raw = cache.read_raw(&cache.data_path(revision_id)).ok()?;
+    let text = serde_json::from_slice::<Data>(&raw).ok()?.law_full_text?;
+    let engine = &base64::engine::general_purpose::STANDARD;
+    let bytes = engine
+        .decode(&text)
+        .or_else(|_| engine.decode(text.split_ascii_whitespace().collect::<String>()))
+        .ok()?;
+    let xml = String::from_utf8(bytes).ok()?;
+    if let Some(stripped) = xml.strip_prefix('\u{feff}') {
+        return Some(stripped.to_string());
+    }
+    Some(xml)
+}
+
+/// e-Gov's text has only the title: the main provision, not an excerpt, and every supplementary
+/// one are empty (the first 7 revisions of 地方税法, all dated 2017-04-01). A text that cannot be
+/// read is not empty: rendering reports it.
+fn empty_text(cache: &Cache, revision_id: &str) -> bool {
     // Empty ones are under 1.3 KB; reading every file would add 20 s to a 3 s rebuild.
-    if fs::metadata(&path).map_or(true, |m| m.len() > 16 * 1024) {
+    if fs::metadata(cache.data_path(revision_id)).map_or(true, |m| m.len() > 16 * 1024) {
         return false;
     }
-    let Some(xml) = cache
-        .read_raw(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<Data>(&raw).ok())
-        .and_then(|d| d.law_full_text)
-        .and_then(|t| base64::engine::general_purpose::STANDARD.decode(t).ok())
-        .and_then(|b| String::from_utf8(b).ok())
-    else {
+    let Some(xml) = full_text(cache, revision_id) else {
         return false;
     };
-    let Ok(doc) = parse(xml.strip_prefix('\u{feff}').unwrap_or(&xml)) else {
+    let Ok(doc) = parse(&xml) else {
         return false;
     };
     let Ok(body) = law_body(&doc) else {
@@ -289,6 +368,19 @@ fn empty_text(cache: &Cache, revision_id: &str) -> bool {
         })
 }
 
+fn body(cache: &Cache, revision_id: &str) -> Option<String> {
+    let xml = full_text(cache, revision_id)?;
+    let doc = parse(&xml).ok()?;
+    let body = law_body(&doc).ok()?;
+    Some(
+        body.descendants()
+            .filter_map(|n| n.text())
+            .flat_map(str::chars)
+            .filter(|c| !c.is_whitespace())
+            .collect(),
+    )
+}
+
 /// The order in which a law's revisions took effect: on one day, the later promulgated amends
 /// the text as the earlier left it, and e-Gov's current revision is the last promulgated.
 fn order(r: &Revision) -> (String, String, String) {
@@ -299,27 +391,80 @@ fn order(r: &Revision) -> (String, String, String) {
     )
 }
 
+/// The rows after a law's repeal that amend it: from another amending law than the repeal's,
+/// with text that differs from the row before. e-Gov marks them all repealed.
+fn amendments_after<'a>(
+    repeal: &Revision,
+    later: impl Iterator<Item = &'a Revision>,
+) -> Vec<usize> {
+    let Some(mut last) = repeal.body.as_deref() else {
+        return vec![];
+    };
+    let mut out = vec![];
+    for (i, r) in later.enumerate() {
+        if let Some(body) = r.body.as_deref() {
+            if r.amendment_law_id() != repeal.amendment_law_id() && body != last {
+                out.push(i);
+                last = body;
+            }
+        }
+    }
+    out
+}
+
 fn drop_redundant_repeals(mut revisions: Vec<Revision>) -> Vec<Revision> {
     revisions.sort_by_cached_key(order);
-    // A repeal is final: a later revision, even one dated the same day and ordered after it
-    // (e-Gov lists that one as enforced just before the repeal), is dropped.
-    let (mut alive, mut repealed) = (HashSet::new(), HashSet::new());
-    let mut kept = vec![];
-    for r in revisions {
-        if repealed.contains(&r.law_id) {
+    let mut laws: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, r) in revisions.iter().enumerate() {
+        laws.entry(&r.law_id).or_default().push(i);
+    }
+    let mut keep = vec![true; revisions.len()];
+    let mut marked = vec![];
+    for rows in laws.values() {
+        let Some(at) = rows.iter().position(|&i| revisions[i].repealed()) else {
+            continue;
+        };
+        let amendments = amendments_after(
+            &revisions[rows[at]],
+            rows[at + 1..].iter().map(|&i| &revisions[i]),
+        );
+        if !amendments.is_empty() {
+            // e-Gov keeps amending the repealed law: its file stays, marked repealed.
+            let kept: Vec<usize> = std::iter::once(rows[at])
+                .chain(amendments.iter().map(|&k| rows[at + 1 + k]))
+                .collect();
+            for &i in &rows[at..] {
+                keep[i] = kept.contains(&i);
+            }
+            marked.push((Repeal::of(&revisions[rows[at]]), kept));
             continue;
         }
-        if r.repealed() {
-            if !alive.remove(&r.law_id) {
-                continue;
+        // A repeal is final: a later revision, even one dated the same day and ordered after it
+        // (e-Gov lists that one as enforced just before the repeal), is dropped.
+        let mut alive = false;
+        let mut repealed = false;
+        for &i in rows {
+            if repealed {
+                keep[i] = false;
+            } else if revisions[i].repealed() {
+                keep[i] = alive;
+                repealed = alive;
+                alive = false;
+            } else {
+                alive = true;
             }
-            repealed.insert(r.law_id.clone());
-        } else {
-            alive.insert(r.law_id.clone());
         }
-        kept.push(r);
     }
-    kept
+    for (repeal, rows) in marked {
+        for i in rows {
+            revisions[i].repeal = Some(repeal.clone());
+        }
+    }
+    revisions
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(r, k)| k.then_some(r))
+        .collect()
 }
 
 pub fn plan(revisions: Vec<Revision>, today: &str) -> (Vec<Group>, Vec<Group>) {
@@ -367,6 +512,8 @@ mod tests {
             law_info: Arc::new(json!({"law_id": law_id, "law_num": law_num})),
             rev,
             skipped: vec![],
+            body: None,
+            repeal: None,
         }
     }
 
@@ -695,6 +842,102 @@ mod tests {
             .map(|g| (g.amendment_law_id.as_str(), g.revisions[0].repealed()))
             .collect();
         assert_eq!(got, [("Y", false), ("Z1", true)]);
+    }
+
+    fn repealed(law_id: &str, amend: &str, enforced: &str, body: &str) -> Revision {
+        let mut r = rev(law_id, amend, Some(enforced), "2020-01-01", "Repeal", "法");
+        r.rev["repeal_status"] = json!("Repeal");
+        r.body = Some(body.into());
+        r
+    }
+
+    fn kept(main: &[Group]) -> Vec<(&str, bool, Option<&str>)> {
+        main.iter()
+            .flat_map(|g| &g.revisions)
+            .map(|r| {
+                (
+                    r.amendment_law_id(),
+                    r.deletes(),
+                    r.repeal.as_ref().map(|p| p.date.as_str()),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn repealed_law_amended_afterwards_keeps_its_file() {
+        // 420AC0000000025: repealed 2019-10-01, then amended by other laws, every row `Repeal`
+        let (main, upcoming) = plan(
+            vec![
+                r("A", "Y", "2019-04-01"),
+                repealed("A", "P", "2019-10-01", "repealed"),
+                repealed("A", "Q", "2019-10-01", "same day"),
+                repealed("A", "S", "2021-04-01", "later"),
+                repealed("A", "S2", "2022-04-01", "later"),
+                repealed("A", "P", "2023-04-01", "by the repealing law"),
+                repealed("A", "T", "2027-04-01", "upcoming"),
+            ],
+            "2026-12-09",
+        );
+        let marked = Some("2019-10-01");
+        assert_eq!(
+            kept(&main),
+            [
+                ("Y", false, None),
+                ("P", false, marked),
+                ("Q", false, marked),
+                ("S", false, marked)
+            ]
+        );
+        assert_eq!(kept(&upcoming), [("T", false, marked)]);
+        let messages: Vec<String> = main.iter().map(|g| g.message(&Bills::default())).collect();
+        assert!(messages[1].contains("- 法（A号）（廃止）\n"));
+        assert!(messages[2].contains("- 法（A号）\n"));
+    }
+
+    #[test]
+    fn law_first_listed_as_repealed_is_created_when_amended_afterwards() {
+        // 簡易生命保険法: e-Gov's first row is the repeal
+        let mut expired = repealed("A", "P", "2007-10-01", "repealed");
+        expired.rev["repeal_status"] = json!("Expire");
+        let (main, _) = planned(vec![expired, repealed("A", "Q", "2017-06-02", "amended")]);
+        assert_eq!(
+            kept(&main),
+            [
+                ("P", false, Some("2007-10-01")),
+                ("Q", false, Some("2007-10-01"))
+            ]
+        );
+        assert_eq!(
+            main[0].revisions[0].repeal.as_ref().unwrap().status,
+            "Expire"
+        );
+    }
+
+    #[test]
+    fn plain_repeal_still_deletes_the_file() {
+        let (main, _) = planned(vec![
+            r("A", "Y", "2019-04-01"),
+            repealed("A", "P", "2019-10-01", "repealed"),
+        ]);
+        assert_eq!(kept(&main), [("Y", false, None), ("P", true, None)]);
+        assert!(planned(vec![repealed("A", "P", "2019-10-01", "repealed")])
+            .0
+            .is_empty());
+    }
+
+    #[test]
+    fn duplicate_repeal_rows_are_still_dropped() {
+        let mut no_text = repealed("A", "U", "2022-04-01", "");
+        no_text.body = None;
+        let (main, _) = planned(vec![
+            r("A", "Y", "2019-04-01"),
+            repealed("A", "P", "2019-10-01", "repealed"),
+            repealed("A", "Q", "2020-04-01", "repealed"),
+            repealed("A", "P", "2021-04-01", "changed by the repealing law"),
+            no_text,
+        ]);
+        assert_eq!(kept(&main), [("Y", false, None), ("P", true, None)]);
     }
 
     #[test]
