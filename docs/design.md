@@ -176,7 +176,7 @@ README.md
 README.ja.md     # the same in Japanese
 LICENSE
 .rumdl.toml
-.gitattributes   # *.md diff=markdown: hunk headers name the enclosing article
+.gitattributes   # *.md diff=markdown: hunk headers name the enclosing article; linguist-detectable: GitHub counts Markdown in the language stats
 ```
 
 - Directory: the e-Gov `law_type`, lower-kebab-cased (the first type when e-Gov lists
