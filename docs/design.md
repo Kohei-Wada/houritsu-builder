@@ -353,6 +353,39 @@ before or after v1.0. Every build rebuilds the whole history and force-pushes it
 - To reseed, pack a full cache on any machine and upload it to the `cache` release with its
   `.sha256`, as a new `houritsu-cache-<UTC timestamp>.tar.zst`.
 
+## jj edition
+
+Decided 2026-12-09: alongside the git history, the daily run publishes `main` as a
+[jj](https://jj-vcs.github.io/jj/) repository in which commits before 1970 carry their real
+enforcement date. git cannot: GitHub and `git fsck` reject negative dates, so the published
+history records them as 1970-01-02.
+
+- Form: jj on its git backend, colocated, with `main` checked out. It is never pushed to
+  GitHub (GitHub would reject the dates); it is a release asset of houritsu only.
+- `houritsu-builder real-dates --from <houritsu> --out <dir>` writes the git side. It reads
+  `main`'s commits with one `git cat-file --batch` and imports only commits with
+  `git fast-import`: each sets the root tree to the original tree ID, with the trees and
+  blobs borrowed from the source through alternates, then repacked on their own. Author and
+  committer keep their names and get the `Enforced` trailer's day at 00:00 +09:00; a commit
+  without a dated trailer (the root commit) takes the next one's, as in the published
+  history. It checks that every tree equals the source's. Replaying commits through the jj
+  CLI took 45 min; on thor this takes 2.4 s, and `jj git init --colocate` 0.4 s.
+- In Rust, not a Python script in CI, because it is a small piece of the same git plumbing as
+  `build` (`fastimport`, alternates, repack) and is tested the same way.
+- jj is pinned to an exact release binary (0.48.0) with its sha256 in the workflow.
+- Archive: `tar | zstd -19 --long=31` of the whole directory, working copy included (about
+  190 MB, 31 s on thor's 32 threads). The run unpacks it again and checks that jj shows as many
+  commits before 1970 as `real-dates` wrote and that the working copy is clean.
+- Release: tag `jj` on houritsu, dated assets `houritsu-jj-<UTC timestamp>.tar.zst` with a
+  `.sha256`, new names only, the newest 2 kept, as for the cache. houritsu's `main` is
+  force-pushed, so after each upload the tag is moved to the `main` commit the archive was
+  built from; a tag left on an old commit would keep that whole old history alive. The
+  upload uses the `HOURITSU_RELEASE_TOKEN` secret (a fine-grained token with contents:write
+  on houritsu) and is skipped with a notice when the secret is empty or the run is a dry
+  run.
+- The jj steps run after the push, so a failure there cannot stop the cache store or the
+  push; it still fails the run, so it gets noticed.
+
 ## Milestones
 
 1. Builder with fetch; start the full crawl in the background.

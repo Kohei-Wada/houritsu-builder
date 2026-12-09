@@ -12,6 +12,7 @@ pub mod git;
 pub mod history;
 pub mod lint;
 pub mod py;
+pub mod realdates;
 pub mod render;
 pub mod reuse;
 pub mod verify;
