@@ -88,7 +88,10 @@ requests. Measured on 2026-10-17: responses take 0.1–0.2 s, so the single 1 s-
 client first used was ~90 % sleep; one worker at 0.1 s gave 110 revisions/min, four gave
 only 175/min while e-Gov's empty-body failures rose from about 0.2 % to 1 %. Failures
 are retried with exponential backoff from 2 s; revisions that still fail are recorded
-and retried on the next run. Requests carry `User-Agent: houritsu-builder/<version>` and
+and retried on the next run. Each failure is appended to `failures.jsonl` in the cache with
+the time it was recorded (`at`, UTC). The file is never truncated: its 404s are what tell
+build which revisions to skip. A fetch ends by logging its own failures by kind and cause,
+e.g. `{"failures":{"law_data 404":61}}`, so one run's log says what failed and why. Requests carry `User-Agent: houritsu-builder/<version>` and
 the builder's URL.
 
 A run refetches a law's revision list only when it may have changed: the law is new,
