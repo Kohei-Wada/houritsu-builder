@@ -161,9 +161,9 @@ law with no earlier revision in the data adds nothing, and any later revision of
 law is ignored, even one dated the same day and ordered after the repeal (e-Gov lists it as
 enforced just before the repeal; 独立行政法人国立女性教育会館法 on 2026-04-01 was the one case).
 
-The exception is a repealed law that e-Gov keeps amending (#22; 11 laws such as
-地方法人特別税等に関する暫定措置法, repealed 2019-10-01 and amended through 令和8年法律第2号,
-plus 4 whose first row is already the repeal, such as 簡易生命保険法). e-Gov marks every row
+The exception is a repealed law that e-Gov keeps amending (#22; 13 laws on 2026-12-09: 9 such
+as 地方法人特別税等に関する暫定措置法, repealed 2019-10-01 and amended through 令和8年法律第2号,
+and 4 whose first row is already the repeal, such as 簡易生命保険法). e-Gov marks every row
 after the repeal `Repeal`, so a row counts as an amendment when its amending law is not the
 repeal's and its text (without whitespace) differs from the last kept row's. A law with at least
 one such row keeps its file: the repeal commit writes the repeal row's text with `repealed:` in
