@@ -14,7 +14,7 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 mimalloc = "0.1"
 rayon = "1"
 regex = "1"
-roxmltree = "0.20"
+roxmltree = "0.21"
 rumdl = { version = "=0.2.79", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
