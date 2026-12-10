@@ -19,8 +19,10 @@ on:
   pull_request:
     paths:
       - .github/workflows/daily.yml
+      - assets/jj/**
       - src/archive.rs
-      - src/realdates.rs
+      - src/edition.rs
+      - src/jj.rs
 
 # One fetch at a time keeps e-Gov at the builder's 2 workers.
 concurrency:
@@ -177,10 +179,10 @@ jobs:
           git -C ~/houritsu push -f git@github.com:Kohei-Wada/houritsu.git main upcoming
           git -C ~/houritsu rev-parse main upcoming
 
-      # The jj edition: main with real pre-1970 dates, as a colocated jj repository with its
-      # working copy, attached to houritsu's `jj` release. It comes after the push, so a failure
-      # here leaves the cache and the published history as they are; the run still fails, so
-      # the failure gets noticed.
+      # The jj edition (src/edition.rs): main with real pre-1970 dates and its own root docs, as
+      # a colocated jj repository with its working copy, attached to houritsu's `jj` release. It
+      # comes after the push, so a failure here leaves the cache and the published history as
+      # they are; the run still fails, so the failure gets noticed.
       - name: Install jj
         env:
           JJ_VERSION: 0.48.0
@@ -203,7 +205,7 @@ jobs:
           set -o pipefail
           git --version
           mkdir -p ~/jj
-          stats=$("$BUILDER" real-dates --from ~/houritsu --out ~/jj/houritsu-jj)
+          stats=$("$BUILDER" jj-edition --from ~/houritsu --out ~/jj/houritsu-jj)
           echo "$stats"
           before=$(jq .before_1970 <<< "$stats")
           (cd ~/jj/houritsu-jj && jj git init --colocate)
@@ -222,7 +224,7 @@ jobs:
           jj -R "$repo" log --no-graph -r 'author_date(before:"1873-01-01")' \
             -T 'author.timestamp() ++ " | " ++ committer.timestamp() ++ " | " ++ description.first_line() ++ "\n"'
           n=$(jj -R "$repo" log --no-graph -r 'author_date(before:"1970-01-01")' -T 'commit_id ++ "\n"' | wc -l)
-          echo "jj shows $n commits before 1970; real-dates wrote $before"
+          echo "jj shows $n commits before 1970; jj-edition wrote $before"
           if [ "$n" -eq 0 ] || [ "$n" -ne "$before" ]; then
             echo "::error::jj shows $n commits before 1970, expected $before"
             exit 1

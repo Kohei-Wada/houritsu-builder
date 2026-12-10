@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha1::{Digest, Sha1};
 
+use crate::edition::Edition;
+
 pub const COMMITTER: &str = "houritsu-builder <houritsu-builder@users.noreply.github.com>";
 
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
@@ -17,14 +19,8 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + doe - 719468
 }
 
-/// Midnight JST of a `YYYY-MM-DD` date as a Unix time. git has no dates before the epoch, so
-/// earlier days become 1970-01-02, the first midnight JST after it.
-pub fn jst_midnight(date: &str) -> anyhow::Result<i64> {
-    Ok(jst_midnight_unclamped(date)?.max(86400 - 9 * 3600))
-}
-
 /// Midnight JST of a `YYYY-MM-DD` date as a Unix time, negative before the epoch.
-pub fn jst_midnight_unclamped(date: &str) -> anyhow::Result<i64> {
+pub fn jst_midnight(date: &str) -> anyhow::Result<i64> {
     let parts: Vec<i64> = date
         .split('-')
         .map(str::parse)
@@ -66,6 +62,7 @@ pub fn write_blob(objects: &Path, data: &[u8]) -> anyhow::Result<String> {
 
 pub struct Stream<W: Write> {
     out: W,
+    edition: Edition,
     mark: u64,
     marks: HashMap<String, u64>,
 }
@@ -83,9 +80,10 @@ pub struct Commit<'a> {
 }
 
 impl<W: Write> Stream<W> {
-    pub fn new(out: W) -> Self {
+    pub fn new(out: W, edition: Edition) -> Self {
         Stream {
             out,
+            edition,
             mark: 0,
             marks: HashMap::new(),
         }
@@ -97,7 +95,7 @@ impl<W: Write> Stream<W> {
 
     pub fn commit(&mut self, c: Commit) -> anyhow::Result<u64> {
         self.mark += 1;
-        let ts = jst_midnight(c.date)?;
+        let ts = self.edition.time(c.date)?;
         let author = match c.author.filter(|a| !a.is_empty()) {
             Some(a) => format!("{a} <>"),
             None => COMMITTER.to_string(),
@@ -172,16 +170,9 @@ mod tests {
     }
 
     #[test]
-    fn jst_midnight_values() {
-        assert_eq!(jst_midnight("2017-03-01").unwrap(), 1488294000);
-        assert_eq!(jst_midnight("1960-01-01").unwrap(), 54000);
-        assert_eq!(jst_midnight_unclamped("1960-01-01").unwrap(), -315651600);
-    }
-
-    #[test]
     fn stream_imports_into_git() {
         let d = tempfile::tempdir().unwrap();
-        let mut s = Stream::new(Vec::new());
+        let mut s = Stream::new(Vec::new(), Edition::Git);
         s.commit(Commit {
             ref_: "refs/heads/main",
             date: "2017-03-01",
@@ -225,7 +216,7 @@ mod tests {
     #[test]
     fn stream_deletes_files() {
         let d = tempfile::tempdir().unwrap();
-        let mut s = Stream::new(Vec::new());
+        let mut s = Stream::new(Vec::new(), Edition::Git);
         s.commit(Commit {
             ref_: "refs/heads/main",
             date: "2017-03-01",
@@ -275,7 +266,7 @@ mod tests {
                 .trim(),
             sha
         );
-        let mut s = Stream::new(Vec::new());
+        let mut s = Stream::new(Vec::new(), Edition::Git);
         s.commit(Commit {
             ref_: "refs/heads/main",
             date: "2017-03-01",
