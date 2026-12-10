@@ -4,6 +4,7 @@ pub mod bills;
 pub mod blob;
 pub mod build;
 pub mod cache;
+pub mod calendar;
 pub mod edition;
 pub mod fastimport;
 pub mod fetch;
