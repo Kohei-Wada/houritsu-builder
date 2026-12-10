@@ -183,6 +183,7 @@ laws/
   constitution/  rule/  …
 README.md
 README.ja.md     # the same in Japanese
+AGENTS.md        # how coding agents query the repository
 LICENSE
 .rumdl.toml
 .gitattributes   # *.md diff=markdown: hunk headers name the enclosing article; linguist-detectable: GitHub counts Markdown in the language stats
@@ -345,8 +346,8 @@ before or after v1.0. Every build rebuilds the whole history and force-pushes it
   where the frontmatter says `undetermined`). The third part equals `amendment_law_id` in
   51,068 revisions and is `000000000000000` in 3,129, where `amendment_law_id` is null,
   empty or the same zeros (a version with no amending law).
-- README, README.ja.md and LICENSE stay in the root commit, not in a commit of their own
-  at HEAD. Changing one of them changes every SHA.
+- README, README.ja.md, AGENTS.md and LICENSE stay in the root commit, not in a commit of
+  their own at HEAD. Changing one of them changes every SHA.
 
 ## Operations
 
@@ -373,20 +374,29 @@ history records them as 1970-01-02.
 
 - Form: jj on its git backend, colocated, with `main` checked out. It is never pushed to
   GitHub (GitHub would reject the dates); it is a release asset of houritsu only.
-- `houritsu-builder real-dates --from <houritsu> --out <dir>` writes the git side. It reads
-  `main`'s commits with one `git cat-file --batch` and imports only commits with
-  `git fast-import`: each sets the root tree to the original tree ID, with the trees and
-  blobs borrowed from the source through alternates, then repacked on their own. Author and
-  committer keep their names and get the `Enforced` trailer's day at 00:00 +09:00; a commit
-  without a dated trailer (the root commit) takes the next one's, as in the published
-  history. It checks that every tree equals the source's. Replaying commits through the jj
-  CLI took 45 min; on thor this takes 2.4 s, and `jj git init --colocate` 0.4 s.
+- `src/edition.rs` is the one place where the two editions differ: how an
+  enforcement day becomes a commit date (clamped to 1970-01-02 or real), the branches (`main`
+  and `upcoming`, or `main` only), and the files of the root commit. `build` writes the git
+  edition with it; `src/jj.rs` makes the jj edition from a built git edition with it.
+- Root files: the jj edition has its own AGENTS.md (`assets/jj/AGENTS.md`: real dates, no
+  `upcoming`, jj recipes), and its READMEs are the git edition's with a note after the
+  heading that they describe the git edition. The other root files are the same.
+- `houritsu-builder jj-edition --from <houritsu> --out <dir>` writes the git side. It reads
+  the commits of the jj edition's branches with one `git cat-file --batch` and imports only
+  commits with `git fast-import`: each sets the root tree to the original tree ID, with the
+  trees and blobs borrowed from the source through alternates, then puts the jj edition's
+  root files over it, and the result is repacked on its own. Author and committer keep their
+  names and get the `Enforced` trailer's day at 00:00 +09:00; a commit without a dated
+  trailer (the root commit) takes the next one's, as in the published history. It checks
+  with `git diff-tree --stdin` that every tree differs from the source's only in the root
+  files the editions do not share. Replaying commits through the jj CLI took 45 min; on
+  thor this takes about 4 s, and `jj git init --colocate` 0.4 s.
 - In Rust, not a Python script in CI, because it is a small piece of the same git plumbing as
   `build` (`fastimport`, alternates, repack) and is tested the same way.
 - jj is pinned to an exact release binary (0.48.0) with its sha256 in the workflow.
 - Archive: `tar | zstd -19 --long=31` of the whole directory, working copy included (about
   190 MB, 31 s on thor's 32 threads). The run unpacks it again and checks that jj shows as many
-  commits before 1970 as `real-dates` wrote and that the working copy is clean.
+  commits before 1970 as `jj-edition` wrote and that the working copy is clean.
 - Release: tag `jj` on houritsu, dated assets `houritsu-jj-<UTC timestamp>.tar.zst` with a
   `.sha256`, new names only, the newest 2 kept, as for the cache. houritsu's `main` is
   force-pushed, so after each upload the tag is moved to the `main` commit the archive was

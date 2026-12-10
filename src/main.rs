@@ -11,7 +11,7 @@ use houritsu_builder::bills;
 use houritsu_builder::build::{self, build};
 use houritsu_builder::cache::Cache;
 use houritsu_builder::fetch::{self, fetch};
-use houritsu_builder::realdates;
+use houritsu_builder::jj;
 use houritsu_builder::verify::{self, Verdict};
 
 #[derive(Parser)]
@@ -77,9 +77,9 @@ enum Cmd {
         #[arg(long, default_value_os_t = default_cache())]
         cache: PathBuf,
     },
-    /// Copy a houritsu checkout's main into a new repository with real pre-1970 dates, for jj
-    RealDates {
-        /// The houritsu checkout to copy
+    /// Make the jj edition from a git edition built by `build`, for `jj git init --colocate`
+    JjEdition {
+        /// The git edition to make it from
         #[arg(long)]
         from: PathBuf,
         /// Directory for the new repository; must be empty or absent
@@ -155,8 +155,8 @@ fn main() -> anyhow::Result<()> {
             let stats = archive::unpack(std::io::stdin().lock(), &cache)?;
             eprintln!("{}", serde_json::to_string(&stats)?);
         }
-        Cmd::RealDates { from, out } => {
-            let stats = realdates::real_dates(&from, &out)?;
+        Cmd::JjEdition { from, out } => {
+            let stats = jj::build(&from, &out)?;
             println!("{}", serde_json::to_string(&stats)?);
         }
         Cmd::Verify {

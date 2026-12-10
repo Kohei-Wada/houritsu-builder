@@ -17,6 +17,24 @@ pub fn run(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
     Ok(String::from_utf8(out.stdout)?)
 }
 
+/// Like `run`, with `input` on stdin.
+pub fn run_stdin(dir: &Path, args: &[&str], input: &str) -> anyhow::Result<String> {
+    let mut p = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let (mut stdin, input) = (p.stdin.take().unwrap(), input.to_string());
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let out = p.wait_with_output()?;
+    writer.join().unwrap()?;
+    if !out.status.success() {
+        bail!("git {} failed in {}", args.join(" "), dir.display());
+    }
+    Ok(String::from_utf8(out.stdout)?)
+}
+
 /// The objects of `shas` that the repository has.
 pub fn present<'a>(
     repo: &Path,

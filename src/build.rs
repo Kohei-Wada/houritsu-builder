@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use crate::bills::Bills;
 use crate::blob::render_all;
 use crate::cache::Cache;
+use crate::edition::Edition;
 use crate::fastimport::{Commit, Stream};
 use crate::git;
 use crate::history::{load_revisions, plan, Group, Revision};
@@ -19,12 +20,7 @@ use crate::render::Counts;
 use crate::reuse::{self, Entries, Entry};
 
 const MARKER: &str = ".git/houritsu-build";
-const README: &str = include_str!("../assets/README.md");
-const README_JA: &str = include_str!("../assets/README.ja.md");
-const AGENTS: &str = include_str!("../assets/AGENTS.md");
-const LICENSE: &str = include_str!("../assets/LICENSE");
-// git's built-in markdown diff driver names the enclosing heading (the article) in hunk headers.
-const GITATTRIBUTES: &str = "*.md diff=markdown linguist-detectable\n";
+const EDITION: Edition = Edition::Git;
 
 pub struct Options {
     pub law_type: Option<String>,
@@ -177,22 +173,27 @@ fn stream(
         .stdin(Stdio::piped())
         .spawn()?;
     let result = (|| -> anyhow::Result<Streamed> {
-        let mut s = Stream::new(BufWriter::new(proc.stdin.take().unwrap()));
+        let mut s = Stream::new(BufWriter::new(proc.stdin.take().unwrap()), EDITION);
+        let refs: Vec<String> = EDITION
+            .branches()
+            .iter()
+            .map(|b| format!("refs/heads/{b}"))
+            .collect();
+        let [main_ref, upcoming_ref] = &refs[..] else {
+            unreachable!("the git edition has main and upcoming")
+        };
         let root_date = main
             .first()
             .map_or("1970-01-02".to_string(), Group::commit_date);
         s.commit(Commit {
-            ref_: "refs/heads/main",
+            ref_: main_ref,
             date: &root_date,
             message: "リポジトリの初期化\n",
-            files: BTreeMap::from([
-                ("README.md".to_string(), README.to_string()),
-                ("README.ja.md".to_string(), README_JA.to_string()),
-                ("AGENTS.md".to_string(), AGENTS.to_string()),
-                ("LICENSE".to_string(), LICENSE.to_string()),
-                (".rumdl.toml".to_string(), lint::CONFIG.to_string()),
-                (".gitattributes".to_string(), GITATTRIBUTES.to_string()),
-            ]),
+            files: EDITION
+                .root_files()
+                .into_iter()
+                .map(|(path, text)| (path.to_string(), text))
+                .collect(),
             ..Default::default()
         })?;
         let mut out = Streamed {
@@ -200,7 +201,7 @@ fn stream(
             entries: BTreeMap::new(),
             unknown: Counts::new(),
         };
-        for (ref_, groups) in [("refs/heads/main", main), ("refs/heads/upcoming", upcoming)] {
+        for (ref_, groups) in [(main_ref, main), (upcoming_ref, upcoming)] {
             for (i, g) in groups.iter().enumerate() {
                 let (mut blobs, mut deleted) = (BTreeMap::new(), BTreeSet::new());
                 for r in &g.revisions {
@@ -231,7 +232,7 @@ fn stream(
                     message: &message,
                     blobs,
                     deleted,
-                    from_ref: (ref_.ends_with("upcoming") && i == 0).then_some("refs/heads/main"),
+                    from_ref: (ref_ == upcoming_ref && i == 0).then_some(main_ref.as_str()),
                     author: Some(&author),
                     ..Default::default()
                 })?;
@@ -422,9 +423,12 @@ mod tests {
         );
         assert_eq!(
             sh(&out, &["show", &format!("{}:README.ja.md", root.trim())]),
-            README_JA
+            include_str!("../assets/README.ja.md")
         );
-        assert_eq!(sh(&out, &["show", "main:AGENTS.md"]), AGENTS);
+        assert_eq!(
+            sh(&out, &["show", "main:AGENTS.md"]),
+            include_str!("../assets/AGENTS.md")
+        );
     }
 
     #[test]
