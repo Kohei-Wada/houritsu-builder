@@ -130,6 +130,7 @@ impl<W: Write> Stream<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::{files, import};
     use std::process::Command;
 
     fn git(repo: &Path, args: &[&str]) -> String {
@@ -140,25 +141,6 @@ mod tests {
             .unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8(o.stdout).unwrap()
-    }
-
-    fn import(repo: &Path, stream: &[u8]) {
-        git(repo, &["init", "-q", "-b", "main", "."]);
-        let mut p = Command::new("git")
-            .args(["fast-import", "--quiet", "--done"])
-            .current_dir(repo)
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        p.stdin.take().unwrap().write_all(stream).unwrap();
-        assert!(p.wait().unwrap().success());
-    }
-
-    fn files(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
     }
 
     #[test]
@@ -269,14 +251,7 @@ mod tests {
         })
         .unwrap();
         s.done().unwrap();
-        let mut p = Command::new("git")
-            .args(["fast-import", "--quiet", "--done"])
-            .current_dir(d.path())
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        p.stdin.take().unwrap().write_all(&s.out).unwrap();
-        assert!(p.wait().unwrap().success());
+        import(d.path(), &s.out);
         assert_eq!(git(d.path(), &["show", "main:laws/act/A.md"]), "# 法\n");
         git(d.path(), &["fsck", "--strict"]);
     }

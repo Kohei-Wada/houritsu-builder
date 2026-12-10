@@ -1,4 +1,7 @@
+use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use base64::Engine;
 
@@ -58,4 +61,26 @@ pub fn fixture_cache() -> (tempfile::TempDir, Cache) {
     copy_dir(&fixtures().join("cache"), &d.path().join("cache"));
     let cache = Cache::new(d.path().join("cache"));
     (d, cache)
+}
+
+pub fn files(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+/// Imports a fast-import `stream` into `repo`, made a repository with `main` first if it is not.
+pub fn import(repo: &Path, stream: &[u8]) {
+    if !repo.join(".git").exists() {
+        crate::git::run(repo, &["init", "-q", "-b", "main", "."]).unwrap();
+    }
+    let mut p = Command::new("git")
+        .args(["fast-import", "--quiet", "--done"])
+        .current_dir(repo)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    p.stdin.take().unwrap().write_all(stream).unwrap();
+    assert!(p.wait().unwrap().success());
 }

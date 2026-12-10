@@ -289,22 +289,14 @@ pub fn build(from: &Path, out: &Path) -> anyhow::Result<Stats> {
 mod tests {
     use super::*;
     use crate::fastimport::{Commit, Stream};
-    use std::collections::BTreeMap;
+    use crate::testutil::{files, import};
 
     fn git(repo: &Path, args: &[&str]) -> String {
         crate::git::run(repo, args).unwrap()
     }
 
-    fn files(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
-
     /// A published-style history: dates before 1970 clamped, the real day in the trailer.
     fn source(dir: &Path) {
-        git(dir, &["init", "-q", "-b", "main"]);
         let mut buf = Vec::new();
         let mut s = Stream::new(&mut buf, Edition::Git);
         let commits = [
@@ -354,14 +346,7 @@ mod tests {
         })
         .unwrap();
         s.done().unwrap();
-        let mut p = Command::new("git")
-            .args(["fast-import", "--quiet", "--done"])
-            .current_dir(dir)
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        p.stdin.take().unwrap().write_all(&buf).unwrap();
-        assert!(p.wait().unwrap().success());
+        import(dir, &buf);
         git(dir, &["repack", "-adq"]);
     }
 
