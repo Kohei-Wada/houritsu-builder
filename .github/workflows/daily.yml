@@ -13,11 +13,12 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Fetch, build and check only; store no cache and push nothing
+        description: Fetch, build and check only; upload, delete and push nothing
         type: boolean
         default: false
   pull_request:
     paths:
+      - .github/release-asset.sh
       - .github/workflows/daily.yml
       - assets/jj/**
       - src/archive.rs
@@ -36,6 +37,7 @@ env:
   DRY_RUN: ${{ github.event_name == 'pull_request' || inputs.dry_run == true }}
   GH_TOKEN: ${{ github.token }}
   BUILDER: ./target/release/houritsu-builder
+  RELEASE_ASSET: ./.github/release-asset.sh
   # Fail the run if main or upcoming would lose more than this share of law files against
   # what GitHub has now. The largest net drop on one day in main's history is 12 of ~9,000
   # files (2018-04-01, 0.13 %); a lost or partial cache drops thousands.
@@ -133,32 +135,12 @@ jobs:
 
       - name: Store the cache in the release
         id: store
-        if: env.DRY_RUN != 'true'
         run: |
           set -o pipefail
           name=houritsu-cache-$(date -u +%Y%m%dT%H%M%SZ).tar.zst
           "$BUILDER" pack | zstd -3 --long=31 -T0 -q -o ~/archive/"$name"
-          cd ~/archive
-          sha256sum "$name" > "$name.sha256"
-          sha=$(cut -d' ' -f1 "$name.sha256")
-          size=$(stat -c %s "$name")
-          echo "$name: $size bytes, sha256 $sha"
-          # new names only: --clobber would delete the old asset before uploading
-          gh release upload cache -R "$GITHUB_REPOSITORY" "$name" "$name.sha256"
-          got=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/cache" \
-            --jq ".assets[] | select(.name == \"$name\") | [.state, .size, .digest] | @tsv")
-          if [ "$got" != "$(printf 'uploaded\t%s\tsha256:%s' "$size" "$sha")" ]; then
-            echo "::error::uploaded asset does not match: $got"
-            exit 1
-          fi
-          rm "$name.sha256"
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/cache" --jq '.assets[].name' |
-            grep -E '^houritsu-cache-[0-9TZ]+\.tar\.zst$' | sort -r | tail -n +3 |
-            while read -r old; do
-              echo "deleting $old"
-              gh release delete-asset cache -R "$GITHUB_REPOSITORY" "$old" -y
-              gh release delete-asset cache -R "$GITHUB_REPOSITORY" "$old.sha256" -y || true
-            done
+          "$RELEASE_ASSET" upload "$GITHUB_REPOSITORY" cache ~/archive/"$name"
+          "$RELEASE_ASSET" prune "$GITHUB_REPOSITORY" cache houritsu-cache
           echo "key=${name%.tar.zst}" >> "$GITHUB_OUTPUT"
 
       - name: Save the cache to Actions
@@ -246,37 +228,20 @@ jobs:
           TARGET: ${{ steps.jj.outputs.target }}
           REPO: Kohei-Wada/houritsu
         run: |
-          if [ "$DRY_RUN" = true ]; then
-            echo "::notice::dry run: $NAME not uploaded"
-            exit 0
-          fi
           if [ -z "$GH_TOKEN" ]; then
             echo "::notice::secret HOURITSU_RELEASE_TOKEN is not set: $NAME not uploaded"
             exit 0
           fi
-          cd ~/jj
-          sha256sum "$NAME" > "$NAME.sha256"
-          sha=$(cut -d' ' -f1 "$NAME.sha256")
-          size=$(stat -c %s "$NAME")
-          if ! gh release view jj -R "$REPO" > /dev/null 2>&1; then
+          if [ "$DRY_RUN" != true ] && ! gh release view jj -R "$REPO" > /dev/null 2>&1; then
             gh release create jj -R "$REPO" --target "$TARGET" --title "jj edition" --notes \
               "main with real enforcement dates before 1970, as a colocated jj repository. See the README."
           fi
-          # new names only: --clobber would delete the old asset before uploading
-          gh release upload jj -R "$REPO" "$NAME" "$NAME.sha256"
-          got=$(gh api "repos/$REPO/releases/tags/jj" \
-            --jq ".assets[] | select(.name == \"$NAME\") | [.state, .size, .digest] | @tsv")
-          if [ "$got" != "$(printf 'uploaded\t%s\tsha256:%s' "$size" "$sha")" ]; then
-            echo "::error::uploaded asset does not match: $got"
-            exit 1
-          fi
+          "$RELEASE_ASSET" upload "$REPO" jj ~/jj/"$NAME"
           # main is force-pushed: keep the tag on the main the newest archive was built from,
           # so it does not hold an old history alive
-          gh api -X PATCH "repos/$REPO/git/refs/tags/jj" -f sha="$TARGET" -F force=true --jq .object.sha
-          gh api "repos/$REPO/releases/tags/jj" --jq '.assets[].name' |
-            grep -E '^houritsu-jj-[0-9TZ]+\.tar\.zst$' | sort -r | tail -n +3 |
-            while read -r old; do
-              echo "deleting $old"
-              gh release delete-asset jj -R "$REPO" "$old" -y
-              gh release delete-asset jj -R "$REPO" "$old.sha256" -y || true
-            done
+          if [ "$DRY_RUN" = true ]; then
+            echo "dry run: tag jj not moved to $TARGET"
+          else
+            gh api -X PATCH "repos/$REPO/git/refs/tags/jj" -f sha="$TARGET" -F force=true --jq .object.sha
+          fi
+          "$RELEASE_ASSET" prune "$REPO" jj houritsu-jj
