@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{bail, ensure, Context};
 
+use crate::calendar::civil_from_days;
 use crate::edition::Edition;
 use crate::git;
 
@@ -94,15 +95,7 @@ fn read(repo: &Path) -> anyhow::Result<(Commits, Vec<Tip>)> {
         .iter()
         .map(|b| Ok((*b, git::run(repo, &["rev-parse", b])?.trim().to_string())))
         .collect::<anyhow::Result<_>>()?;
-    let mut p = Command::new("git")
-        .args(["cat-file", "--batch"])
-        .current_dir(repo)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut stdin = p.stdin.take().unwrap();
-    let input = oids.clone();
-    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let (mut p, writer) = git::spawn_stdin(repo, &["cat-file", "--batch"], oids.clone())?;
     let mut out = BufReader::new(p.stdout.take().unwrap());
     let mut commits = vec![];
     for oid in oids.lines() {
@@ -292,38 +285,18 @@ pub fn build(from: &Path, out: &Path) -> anyhow::Result<Stats> {
     })
 }
 
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
-    let z = z + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fastimport::{Commit, Stream};
-    use std::collections::BTreeMap;
+    use crate::testutil::{files, import};
 
     fn git(repo: &Path, args: &[&str]) -> String {
         crate::git::run(repo, args).unwrap()
     }
 
-    fn files(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
-
     /// A published-style history: dates before 1970 clamped, the real day in the trailer.
     fn source(dir: &Path) {
-        git(dir, &["init", "-q", "-b", "main"]);
         let mut buf = Vec::new();
         let mut s = Stream::new(&mut buf, Edition::Git);
         let commits = [
@@ -373,14 +346,7 @@ mod tests {
         })
         .unwrap();
         s.done().unwrap();
-        let mut p = Command::new("git")
-            .args(["fast-import", "--quiet", "--done"])
-            .current_dir(dir)
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        p.stdin.take().unwrap().write_all(&buf).unwrap();
-        assert!(p.wait().unwrap().success());
+        import(dir, &buf);
         git(dir, &["repack", "-adq"]);
     }
 
@@ -469,14 +435,5 @@ mod tests {
         assert_eq!(enforced(b"a\n\nEnforced: unknown\n"), None);
         assert_eq!(enforced(b"a\n\nEnforced: undetermined\n"), None);
         assert_eq!(enforced(b"a\n"), None);
-    }
-
-    #[test]
-    fn civil_from_days_inverts_jst_midnight() {
-        for date in ["1872-11-09", "1960-01-01", "1970-01-01", "2024-02-29"] {
-            let ts = EDITION.time(date).unwrap();
-            let (y, m, d) = civil_from_days((ts + 9 * 3600).div_euclid(86400));
-            assert_eq!(format!("{y:04}-{m:02}-{d:02}"), date);
-        }
     }
 }

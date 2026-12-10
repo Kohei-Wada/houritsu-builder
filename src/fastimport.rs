@@ -6,18 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha1::{Digest, Sha1};
 
+use crate::calendar::days_from_civil;
 use crate::edition::Edition;
 
 pub const COMMITTER: &str = "houritsu-builder <houritsu-builder@users.noreply.github.com>";
-
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
 
 /// Midnight JST of a `YYYY-MM-DD` date as a Unix time, negative before the epoch.
 pub fn jst_midnight(date: &str) -> anyhow::Result<i64> {
@@ -138,6 +130,7 @@ impl<W: Write> Stream<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::{files, import};
     use std::process::Command;
 
     fn git(repo: &Path, args: &[&str]) -> String {
@@ -148,25 +141,6 @@ mod tests {
             .unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8(o.stdout).unwrap()
-    }
-
-    fn import(repo: &Path, stream: &[u8]) {
-        git(repo, &["init", "-q", "-b", "main", "."]);
-        let mut p = Command::new("git")
-            .args(["fast-import", "--quiet", "--done"])
-            .current_dir(repo)
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        p.stdin.take().unwrap().write_all(stream).unwrap();
-        assert!(p.wait().unwrap().success());
-    }
-
-    fn files(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
     }
 
     #[test]
@@ -277,14 +251,7 @@ mod tests {
         })
         .unwrap();
         s.done().unwrap();
-        let mut p = Command::new("git")
-            .args(["fast-import", "--quiet", "--done"])
-            .current_dir(d.path())
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        p.stdin.take().unwrap().write_all(&s.out).unwrap();
-        assert!(p.wait().unwrap().success());
+        import(d.path(), &s.out);
         assert_eq!(git(d.path(), &["show", "main:laws/act/A.md"]), "# 法\n");
         git(d.path(), &["fsck", "--strict"]);
     }

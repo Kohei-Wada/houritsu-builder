@@ -10,6 +10,7 @@ use houritsu_builder::archive;
 use houritsu_builder::bills;
 use houritsu_builder::build::{self, build};
 use houritsu_builder::cache::Cache;
+use houritsu_builder::edition::Edition;
 use houritsu_builder::fetch::{self, fetch};
 use houritsu_builder::jj;
 use houritsu_builder::verify::{self, Verdict};
@@ -77,6 +78,8 @@ enum Cmd {
         #[arg(long, default_value_os_t = default_cache())]
         cache: PathBuf,
     },
+    /// Print the branches of the git edition, one per line
+    Branches,
     /// Make the jj edition from a git edition built by `build`, for `jj git init --colocate`
     JjEdition {
         /// The git edition to make it from
@@ -154,6 +157,11 @@ fn main() -> anyhow::Result<()> {
         Cmd::Unpack { cache } => {
             let stats = archive::unpack(std::io::stdin().lock(), &cache)?;
             eprintln!("{}", serde_json::to_string(&stats)?);
+        }
+        Cmd::Branches => {
+            for branch in Edition::Git.branches() {
+                println!("{branch}");
+            }
         }
         Cmd::JjEdition { from, out } => {
             let stats = jj::build(&from, &out)?;
