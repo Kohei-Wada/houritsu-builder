@@ -22,8 +22,10 @@ on:
       - .github/workflows/daily.yml
       - assets/jj/**
       - src/archive.rs
+      - src/calendar.rs
       - src/edition.rs
       - src/jj.rs
+      - src/main.rs
 
 # One fetch at a time keeps e-Gov at the builder's 2 workers.
 concurrency:
@@ -143,6 +145,18 @@ jobs:
           "$RELEASE_ASSET" prune "$GITHUB_REPOSITORY" cache houritsu-cache
           echo "key=${name%.tar.zst}" >> "$GITHUB_OUTPUT"
 
+      # Runs in a dry run too, so its log shows the refs the push below would update.
+      - name: Resolve the branches to push
+        id: branches
+        run: |
+          branches=$("$BUILDER" branches | xargs)
+          if [ -z "$branches" ]; then
+            echo "::error::the builder printed no branches"
+            exit 1
+          fi
+          echo "branches=$branches" >> "$GITHUB_OUTPUT"
+          echo "push: git -C ~/houritsu push -f git@github.com:Kohei-Wada/houritsu.git $branches"
+
       - name: Save the cache to Actions
         if: env.DRY_RUN != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -154,14 +168,15 @@ jobs:
         if: env.DRY_RUN != 'true'
         env:
           DEPLOY_KEY: ${{ secrets.HOURITSU_DEPLOY_KEY }}
+          BRANCHES: ${{ steps.branches.outputs.branches }}
         run: |
           key=$RUNNER_TEMP/deploy_key
           trap 'rm -f "$key"' EXIT
           (umask 077 && printf '%s\n' "$DEPLOY_KEY" > "$key")
           gh api meta --jq '.ssh_keys[] | "github.com " + .' > "$RUNNER_TEMP/known_hosts"
           export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
-          git -C ~/houritsu push -f git@github.com:Kohei-Wada/houritsu.git main upcoming
-          git -C ~/houritsu rev-parse main upcoming
+          git -C ~/houritsu push -f git@github.com:Kohei-Wada/houritsu.git $BRANCHES
+          git -C ~/houritsu rev-parse $BRANCHES
 
       # The jj edition (src/edition.rs): main with real pre-1970 dates and its own root docs, as
       # a colocated jj repository with its working copy, attached to houritsu's `jj` release. It

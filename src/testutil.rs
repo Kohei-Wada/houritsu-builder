@@ -84,3 +84,8 @@ pub fn import(repo: &Path, stream: &[u8]) {
     p.stdin.take().unwrap().write_all(stream).unwrap();
     assert!(p.wait().unwrap().success());
 }
+
+/// Runs git in `repo` and returns its stdout, panicking on failure.
+pub fn git(repo: &Path, args: &[&str]) -> String {
+    crate::git::run(repo, args).unwrap()
+}
