@@ -100,7 +100,7 @@ jobs:
           git clone -q https://github.com/Kohei-Wada/houritsu.git ~/houritsu
           # the builder reuses blobs only from an output directory it built
           touch ~/houritsu/.git/houritsu-build
-          for b in main upcoming; do
+          for b in $("$BUILDER" branches); do
             echo "laws_$b=$(git -C ~/houritsu ls-tree -r --name-only "origin/$b" -- laws | wc -l)" >> "$GITHUB_ENV"
           done
 
@@ -116,7 +116,9 @@ jobs:
       - name: Check law counts against GitHub
         run: |
           status=0
-          for b in main upcoming; do
+          branches=$("$BUILDER" branches)
+          echo "branches:" $branches
+          for b in $branches; do
             before=laws_$b
             before=${!before}
             after=$(git -C ~/houritsu ls-tree -r --name-only "$b" -- laws | wc -l)
