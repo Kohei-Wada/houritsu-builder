@@ -289,11 +289,7 @@ pub fn build(from: &Path, out: &Path) -> anyhow::Result<Stats> {
 mod tests {
     use super::*;
     use crate::fastimport::{Commit, Stream};
-    use crate::testutil::{files, import};
-
-    fn git(repo: &Path, args: &[&str]) -> String {
-        crate::git::run(repo, args).unwrap()
-    }
+    use crate::testutil::{files, git, import};
 
     /// A published-style history: dates before 1970 clamped, the real day in the trailer.
     fn source(dir: &Path) {

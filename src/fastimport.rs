@@ -130,18 +130,8 @@ impl<W: Write> Stream<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{files, import};
+    use crate::testutil::{files, git, import};
     use std::process::Command;
-
-    fn git(repo: &Path, args: &[&str]) -> String {
-        let o = Command::new("git")
-            .args(args)
-            .current_dir(repo)
-            .output()
-            .unwrap();
-        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-        String::from_utf8(o.stdout).unwrap()
-    }
 
     #[test]
     fn stream_imports_into_git() {
