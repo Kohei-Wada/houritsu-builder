@@ -18,7 +18,7 @@ roxmltree = "0.21"
 rumdl = { version = "=0.3.11", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-sha1 = "0.10"
+sha1 = "0.11"
 tempfile = "3"
 ureq = "3"
 
