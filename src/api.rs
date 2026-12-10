@@ -48,14 +48,23 @@ fn urlopen(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, HttpError> {
     match agent.get(url).call() {
         Ok(resp) => {
             let mut body = Vec::new();
-            resp.into_reader()
+            resp.into_body()
+                .into_reader()
                 .read_to_end(&mut body)
                 .map_err(|e| HttpError::Other(e.to_string()))?;
             Ok(body)
         }
-        Err(ureq::Error::Status(code, _)) => Err(HttpError::Status(code)),
+        Err(ureq::Error::StatusCode(code)) => Err(HttpError::Status(code)),
         Err(e) => Err(HttpError::Other(e.to_string())),
     }
+}
+
+pub fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(120)))
+        .user_agent(USER_AGENT)
+        .build()
+        .into()
 }
 
 fn quote_plus(s: &str) -> String {
@@ -72,10 +81,7 @@ fn quote_plus(s: &str) -> String {
 
 impl Client {
     pub fn new(delay: f64) -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(120))
-            .user_agent(USER_AGENT)
-            .build();
+        let agent = agent();
         Self::with(
             BASE,
             delay,
