@@ -94,15 +94,7 @@ fn read(repo: &Path) -> anyhow::Result<(Commits, Vec<Tip>)> {
         .iter()
         .map(|b| Ok((*b, git::run(repo, &["rev-parse", b])?.trim().to_string())))
         .collect::<anyhow::Result<_>>()?;
-    let mut p = Command::new("git")
-        .args(["cat-file", "--batch"])
-        .current_dir(repo)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut stdin = p.stdin.take().unwrap();
-    let input = oids.clone();
-    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let (mut p, writer) = git::spawn_stdin(repo, &["cat-file", "--batch"], oids.clone())?;
     let mut out = BufReader::new(p.stdout.take().unwrap());
     let mut commits = vec![];
     for oid in oids.lines() {
